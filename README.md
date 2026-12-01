@@ -19,6 +19,15 @@ Running your own mail usually means Postfix for SMTP, Dovecot for storage, Rspam
 
 You start it and open the web panel. A setup wizard asks for an admin account, the hostname and your domains, then lists the DNS records your domain needs and checks them live until each one has a tick.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.webp">
+    <img src="docs/screenshot-light.webp" alt="The wren web panel: categories on the left, the inbox in the middle, an open message on the right" width="900">
+  </picture>
+</p>
+
+The Docker image is about 6 MB compressed: one static binary on an empty base image, with every storage backend built in. On the Windows machine it was written on, an idle wren used 6.6 MB of private memory.
+
 ## What it does
 
 ### Receives and sends mail
@@ -27,7 +36,9 @@ SMTP on port 25 takes incoming mail. Your own mail clients send through submissi
 
 ### Webmail
 
-Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader blocks remote images until you allow them, and the compose window takes attachments.
+Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments.
+
+wren has no IMAP. Mail clients such as Thunderbird can send through it, and reading happens in the web panel or over the API.
 
 ### Spam filter
 
