@@ -1,0 +1,7 @@
+target
+data
+queue
+.git
+.github
+*.db
+wren.toml

@@ -303,19 +303,38 @@ pub(crate) mod tests {
         exercise(&store).await;
     }
 
-    /// Runs against a real server when WREN_TEST_REDIS is set, e.g. redis://127.0.0.1:6379/15
+    /// The tests below run against real servers when their variable is set (CI does).
+    async fn external(var: &str) {
+        let Ok(url) = std::env::var(var) else { return };
+        let store = Store::open(&url, &format!("t{}_", util::new_id())).await.unwrap();
+        exercise(&store).await;
+    }
+
     #[tokio::test]
     async fn redis_backend() {
-        let Ok(url) = std::env::var("WREN_TEST_REDIS") else { return };
-        let store = Store::open(&url, &format!("wrentest{}:", util::new_id())).await.unwrap();
-        exercise(&store).await;
+        external("WREN_TEST_REDIS").await;
+    }
+
+    #[tokio::test]
+    async fn dragonfly_backend() {
+        external("WREN_TEST_DRAGONFLY").await;
     }
 
     #[cfg(feature = "mongodb")]
     #[tokio::test]
     async fn mongo_backend() {
-        let Ok(url) = std::env::var("WREN_TEST_MONGO") else { return };
-        let store = Store::open(&url, &format!("t{}_", util::new_id())).await.unwrap();
-        exercise(&store).await;
+        external("WREN_TEST_MONGO").await;
+    }
+
+    #[cfg(feature = "sql")]
+    #[tokio::test]
+    async fn postgres_backend() {
+        external("WREN_TEST_POSTGRES").await;
+    }
+
+    #[cfg(feature = "sql")]
+    #[tokio::test]
+    async fn mysql_backend() {
+        external("WREN_TEST_MYSQL").await;
     }
 }

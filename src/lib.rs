@@ -5,13 +5,18 @@ pub mod client;
 pub mod config;
 pub mod delivery;
 pub mod dns;
+pub mod httpc;
 pub mod log;
 pub mod mime;
 pub mod queue;
+pub mod settings;
 pub mod smtp;
+pub mod spam;
 pub mod store;
 pub mod tls;
 pub mod util;
+pub mod web;
+pub mod webhook;
 pub mod wire;
 
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;

@@ -1,0 +1,49 @@
+# wren.toml: settings wren needs before it starts.
+# Domains, users, aliases, spam filter, relay and webhooks are set in the web panel.
+# Every key can also be set as an environment variable (see README).
+
+log_level = "info"
+
+[smtp]
+# Mail from other servers. Use 0.0.0.0:25 on a real server.
+listen = ["0.0.0.0:2525"]
+# Your own mail clients: STARTTLS + login on 587, TLS + login on 465.
+submission = []
+implicit_tls = []
+max_connections = 512
+# Allow logins without TLS. Only for local testing.
+allow_insecure_auth = false
+
+# PEM files, e.g. from Let's Encrypt. Enables STARTTLS and port 465.
+# [tls]
+# cert = "/etc/letsencrypt/live/mail.example.com/fullchain.pem"
+# key = "/etc/letsencrypt/live/mail.example.com/privkey.pem"
+
+[storage]
+# maildir:./data
+# redis://:password@127.0.0.1:6379/0      (Dragonfly, Valkey and KeyDB too; rediss:// for TLS)
+# mongodb://user:pass@127.0.0.1:27017/wren
+# postgres://user:pass@127.0.0.1/wren
+# mysql://user:pass@127.0.0.1/wren
+# sqlite://wren.db
+url = "maildir:./data"
+prefix = "wren:"
+
+[relay]
+queue_dir = "./queue"
+give_up_hours = 48
+# DNS server for MX, SPF and blocklist lookups. Default: /etc/resolv.conf, then 1.1.1.1
+# dns = "9.9.9.9"
+
+[web]
+# Web panel and API.
+listen = "0.0.0.0:8025"
+# A fixed admin token for scripts, in addition to tokens created in the panel.
+# token = "change-me"
+
+# Used once, on the first start, instead of the setup wizard.
+[seed]
+# hostname = "mail.example.com"
+# domains = ["example.com"]
+# admin_email = "you@example.com"
+# admin_password = "change-me"
