@@ -59,7 +59,8 @@ const SPAM_PHRASES: [&str; 26] = [
     "kostenlos testen",
 ];
 
-const ODD_TLDS: [&str; 14] = [".xyz", ".top", ".click", ".loan", ".work", ".gq", ".tk", ".ml", ".cf", ".ga", ".rest", ".country", ".zip", ".mov"];
+const ODD_TLDS: [&str; 14] =
+    [".xyz", ".top", ".click", ".loan", ".work", ".gq", ".tk", ".ml", ".cf", ".ga", ".rest", ".country", ".zip", ".mov"];
 
 pub async fn check(app: &App, cx: &Context<'_>, raw: &[u8]) -> Verdict {
     let s = app.settings();
@@ -264,7 +265,8 @@ pub fn spf<'a>(server: SocketAddr, ip: IpAddr, domain: &'a str, lookups: &'a mut
             Ok(t) => t,
             Err(_) => return Spf::TempError,
         };
-        let records: Vec<&String> = txts.iter().filter(|t| t.eq_ignore_ascii_case("v=spf1") || t.to_ascii_lowercase().starts_with("v=spf1 ")).collect();
+        let records: Vec<&String> =
+            txts.iter().filter(|t| t.eq_ignore_ascii_case("v=spf1") || t.to_ascii_lowercase().starts_with("v=spf1 ")).collect();
         let record = match records.as_slice() {
             [] => return Spf::None,
             [one] => (*one).clone(),

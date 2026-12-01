@@ -144,16 +144,8 @@ impl Redis {
             },
             None => (None, None),
         };
-        let r = Self {
-            host,
-            port,
-            tls: scheme.eq_ignore_ascii_case("rediss"),
-            user,
-            pass,
-            db,
-            p: prefix.to_string(),
-            conn: Mutex::new(None),
-        };
+        let r =
+            Self { host, port, tls: scheme.eq_ignore_ascii_case("rediss"), user, pass, db, p: prefix.to_string(), conn: Mutex::new(None) };
         r.ping().await.map_err(|e| format!("redis at {}:{}: {e}", r.host, r.port))?;
         Ok(r)
     }
@@ -302,7 +294,8 @@ impl Redis {
     }
 
     pub async fn mailboxes(&self) -> Res<Vec<MailboxInfo>> {
-        let mut names: Vec<String> = self.one(cmd(&[b"SMEMBERS", &self.k("mailboxes")])).await?.arr().into_iter().filter_map(Val::text).collect();
+        let mut names: Vec<String> =
+            self.one(cmd(&[b"SMEMBERS", &self.k("mailboxes")])).await?.arr().into_iter().filter_map(Val::text).collect();
         names.sort();
         let cmds = names.iter().map(|n| cmd(&[b"ZCARD", &self.k(&format!("box:{n}"))])).collect();
         let counts = self.pipeline(cmds).await?;

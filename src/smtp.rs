@@ -12,7 +12,7 @@ use crate::app::{App, Resolve, Stats, Target};
 use crate::delivery::{self, Envelope, Refused};
 use crate::settings::RelayMode;
 use crate::wire::{Io, Wire};
-use crate::{util, VERSION};
+use crate::{VERSION, util};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -444,7 +444,12 @@ impl Session {
         let from = self.from.clone().unwrap_or_default();
         let hostname = self.app.settings().hostname;
         let helo = self.helo.clone().unwrap_or_default();
-        let proto = format!("{}{}{}", if self.esmtp { "ESMTP" } else { "SMTP" }, if self.tls { "S" } else { "" }, if self.user.is_some() { "A" } else { "" });
+        let proto = format!(
+            "{}{}{}",
+            if self.esmtp { "ESMTP" } else { "SMTP" },
+            if self.tls { "S" } else { "" },
+            if self.user.is_some() { "A" } else { "" }
+        );
         let received = format!(
             "Received: from {helo} ({})\r\n\tby {hostname} (wren {VERSION}) with {proto};\r\n\t{}\r\n",
             self.peer.ip(),

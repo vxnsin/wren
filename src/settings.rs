@@ -205,7 +205,8 @@ mod tests {
 
     #[test]
     fn normalizes() {
-        let mut s = Settings { hostname: " Mail.Example.COM. ".into(), domains: vec!["Example.com".into(), "".into()], ..Default::default() };
+        let mut s =
+            Settings { hostname: " Mail.Example.COM. ".into(), domains: vec!["Example.com".into(), "".into()], ..Default::default() };
         s.normalize();
         assert_eq!(s.hostname, "mail.example.com");
         assert_eq!(s.domains, vec!["example.com"]);

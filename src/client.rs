@@ -79,10 +79,11 @@ async fn ehlo(w: &mut Wire, helo: &str) -> Result<Vec<String>, Failure> {
 
 async fn wrap(io: Box<dyn Io>, t: &Target) -> Result<Box<dyn Io>, Failure> {
     let name = rustls::pki_types::ServerName::try_from(t.host.clone()).map_err(|_| temp("bad host name"))?;
-    let s = TlsConnector::from(crate::tls::client_config(t.verify))
-        .connect(name, io)
-        .await
-        .map_err(|e| Failure { perm: false, tls: true, msg: format!("tls with {}: {e}", t.host) })?;
+    let s = TlsConnector::from(crate::tls::client_config(t.verify)).connect(name, io).await.map_err(|e| Failure {
+        perm: false,
+        tls: true,
+        msg: format!("tls with {}: {e}", t.host),
+    })?;
     Ok(Box::new(s))
 }
 

@@ -307,10 +307,8 @@ async fn bounce(app: &Arc<App>, item: &Item, failed: &[(String, String)], raw: &
     if item.from.is_empty() || !settings.is_local_domain(util::domain_of(&item.from)) {
         return;
     }
-    let mut text = format!(
-        "This is the mail server at {}.\n\nYour message \"{}\" could not be delivered to:\n\n",
-        settings.hostname, item.subject
-    );
+    let mut text =
+        format!("This is the mail server at {}.\n\nYour message \"{}\" could not be delivered to:\n\n", settings.hostname, item.subject);
     for (rcpt, why) in failed {
         text.push_str(&format!("  {rcpt}\n    {why}\n\n"));
     }

@@ -102,11 +102,7 @@ macro_rules! each {
 }
 
 pub fn valid_key(mailbox: &str) -> Res<()> {
-    if util::valid_address(mailbox) {
-        Ok(())
-    } else {
-        Err(format!("invalid mailbox '{mailbox}'").into())
-    }
+    if util::valid_address(mailbox) { Ok(()) } else { Err(format!("invalid mailbox '{mailbox}'").into()) }
 }
 
 impl Store {
@@ -273,7 +269,8 @@ pub(crate) mod tests {
         assert!(!store.delete(&a.id).await.unwrap());
         assert!(store.get(&a.id).await.unwrap().is_none());
 
-        let u = UserRecord { address: "me@example.com".into(), hash: "h".into(), name: "Me".into(), admin: true, disabled: false, created: 1 };
+        let u =
+            UserRecord { address: "me@example.com".into(), hash: "h".into(), name: "Me".into(), admin: true, disabled: false, created: 1 };
         store.put_user(&u).await.unwrap();
         assert_eq!(store.get_user("me@example.com").await.unwrap().unwrap().name, "Me");
         assert_eq!(store.users().await.unwrap().len(), 1);

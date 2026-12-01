@@ -85,7 +85,8 @@ pub async fn post(url: &str, headers: &[(&str, String)], body: &[u8], public_onl
         Box::new(tcp)
     };
     let mut w = Wire::new(io);
-    let host_header = if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
+    let host_header =
+        if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
     let mut req = format!(
         "POST {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: wren/{VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n",
         u.path,
@@ -127,7 +128,18 @@ mod tests {
 
     #[test]
     fn public_addresses() {
-        for ip in ["10.0.0.1", "127.0.0.1", "192.168.1.1", "172.16.5.5", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"] {
+        for ip in [
+            "10.0.0.1",
+            "127.0.0.1",
+            "192.168.1.1",
+            "172.16.5.5",
+            "169.254.1.1",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["1.1.1.1", "8.8.8.8", "2606:4700::1111"] {

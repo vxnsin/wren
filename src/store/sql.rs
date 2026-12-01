@@ -102,10 +102,9 @@ impl Sql {
     pub async fn list(&self, mailbox: &str, category: Option<&str>, limit: usize, offset: usize) -> Res<Vec<Summary>> {
         let rows = match category {
             Some(c) => {
-                sqlx::query(&self.q(&format!(
-                    "SELECT meta FROM {} WHERE mailbox = ? AND category = ? ORDER BY id DESC LIMIT ? OFFSET ?",
-                    self.msg
-                )))
+                sqlx::query(
+                    &self.q(&format!("SELECT meta FROM {} WHERE mailbox = ? AND category = ? ORDER BY id DESC LIMIT ? OFFSET ?", self.msg)),
+                )
                 .bind(mailbox)
                 .bind(c)
                 .bind(limit as i64)
@@ -126,7 +125,8 @@ impl Sql {
     }
 
     pub async fn get(&self, id: &str) -> Res<Option<(Summary, Vec<u8>)>> {
-        let row = sqlx::query(&self.q(&format!("SELECT meta, raw FROM {} WHERE id = ?", self.msg))).bind(id).fetch_optional(&self.pool).await?;
+        let row =
+            sqlx::query(&self.q(&format!("SELECT meta, raw FROM {} WHERE id = ?", self.msg))).bind(id).fetch_optional(&self.pool).await?;
         match row {
             Some(r) => Ok(Some((serde_json::from_str(&r.try_get::<String, _>("meta")?)?, r.try_get::<Vec<u8>, _>("raw")?))),
             None => Ok(None),
@@ -163,9 +163,7 @@ impl Sql {
         let rows = sqlx::query(&format!("SELECT mailbox, COUNT(*) AS n FROM {} GROUP BY mailbox ORDER BY mailbox", self.msg))
             .fetch_all(&self.pool)
             .await?;
-        rows.iter()
-            .map(|r| Ok(MailboxInfo { address: r.try_get("mailbox")?, messages: r.try_get::<i64, _>("n")?.max(0) as u64 }))
-            .collect()
+        rows.iter().map(|r| Ok(MailboxInfo { address: r.try_get("mailbox")?, messages: r.try_get::<i64, _>("n")?.max(0) as u64 })).collect()
     }
 
     async fn replace(&self, table: &str, key_col: &str, val_col: &str, key: &str, value: &str) -> Res<()> {
@@ -181,7 +179,10 @@ impl Sql {
     }
 
     pub async fn get_user(&self, address: &str) -> Res<Option<UserRecord>> {
-        let row = sqlx::query(&self.q(&format!("SELECT data FROM {} WHERE address = ?", self.user))).bind(address).fetch_optional(&self.pool).await?;
+        let row = sqlx::query(&self.q(&format!("SELECT data FROM {} WHERE address = ?", self.user)))
+            .bind(address)
+            .fetch_optional(&self.pool)
+            .await?;
         match row {
             Some(r) => Ok(Some(serde_json::from_str(&r.try_get::<String, _>("data")?)?)),
             None => Ok(None),

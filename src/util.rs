@@ -55,15 +55,7 @@ fn parts(ts: i64) -> Parts {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
     let year = yoe + era * 400 + i64::from(month <= 2);
-    Parts {
-        year,
-        month,
-        day,
-        hour: secs / 3600,
-        min: secs % 3600 / 60,
-        sec: secs % 60,
-        weekday: (days + 4).rem_euclid(7) as usize,
-    }
+    Parts { year, month, day, hour: secs / 3600, min: secs % 3600 / 60, sec: secs % 60, weekday: (days + 4).rem_euclid(7) as usize }
 }
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

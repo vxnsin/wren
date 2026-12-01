@@ -389,7 +389,13 @@ pub fn strip_html(html: &str) -> String {
         }
         i += c.len_utf8();
     }
-    let out = out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -529,7 +535,7 @@ mod tests {
     #[test]
     fn crlf_and_qp() {
         assert_eq!(normalize_crlf(b"a\nb\r\nc"), b"a\r\nb\r\nc");
-        assert_eq!(qp_decode(b"Gr=C3=BC=\r\nße", false), "Grüße".as_bytes());
+        assert_eq!(qp_decode(b"Gr=C3=BC=\r\n=C3=9Fe", false), "Grüße".as_bytes());
     }
 
     #[test]
