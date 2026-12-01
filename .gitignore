@@ -6,3 +6,4 @@ wren.toml
 *.db-journal
 *.pem
 .env
+.claude/

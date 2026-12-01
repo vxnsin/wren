@@ -1,11 +1,17 @@
 use argon2::password_hash::SaltString;
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::Res;
 
+fn random_bytes(n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    SystemRandom::new().fill(&mut buf).expect("the OS random source failed");
+    buf
+}
+
 pub fn hash(password: &str) -> Res<String> {
-    let salt = SaltString::generate(&mut OsRng);
+    let salt = SaltString::encode_b64(&random_bytes(16)).map_err(|e| e.to_string())?;
     let hash = Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
     Ok(hash.to_string())
 }
@@ -23,9 +29,7 @@ pub fn burn(password: &str) {
 
 /// Hex token from the OS random source.
 pub fn token(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buf);
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    random_bytes(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
