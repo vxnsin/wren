@@ -1,0 +1,197 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::app::App;
+use crate::client::{self, Outcome, Target, TlsMode};
+use crate::delivery;
+use crate::imap::{Imap, Security};
+use crate::spam::Verdict;
+use crate::{Res, util};
+
+/// Another mailbox (Gmail, iCloud, Proton Bridge, any IMAP server) that wren pulls into a local account.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    pub provider: String,
+    pub email: String,
+    pub username: String,
+    pub password: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    /// "tls", "starttls" or "plain"
+    pub imap_security: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: String,
+    pub verify: bool,
+    pub enabled: bool,
+    pub uid_validity: u32,
+    pub last_uid: u32,
+    pub last_sync: i64,
+    pub last_error: Option<String>,
+    pub imported: u64,
+}
+
+pub struct Preset {
+    pub imap: (&'static str, u16, &'static str),
+    pub smtp: (&'static str, u16, &'static str),
+    pub verify: bool,
+}
+
+pub fn preset(provider: &str) -> Option<Preset> {
+    Some(match provider {
+        "gmail" => Preset { imap: ("imap.gmail.com", 993, "tls"), smtp: ("smtp.gmail.com", 465, "tls"), verify: true },
+        "icloud" => Preset { imap: ("imap.mail.me.com", 993, "tls"), smtp: ("smtp.mail.me.com", 587, "starttls"), verify: true },
+        "proton" => Preset { imap: ("127.0.0.1", 1143, "starttls"), smtp: ("127.0.0.1", 1025, "starttls"), verify: false },
+        "yahoo" => Preset { imap: ("imap.mail.yahoo.com", 993, "tls"), smtp: ("smtp.mail.yahoo.com", 465, "tls"), verify: true },
+        "gmx" => Preset { imap: ("imap.gmx.net", 993, "tls"), smtp: ("mail.gmx.net", 587, "starttls"), verify: true },
+        "webde" => Preset { imap: ("imap.web.de", 993, "tls"), smtp: ("smtp.web.de", 587, "starttls"), verify: true },
+        _ => return None,
+    })
+}
+
+impl Account {
+    /// Without the password, for the panel.
+    pub fn public(&self) -> Account {
+        Account { password: String::new(), ..self.clone() }
+    }
+
+    fn imap_security(&self) -> Security {
+        match self.imap_security.as_str() {
+            "starttls" => Security::StartTls,
+            "plain" => Security::Plain,
+            _ => Security::Tls,
+        }
+    }
+
+    fn login_name(&self) -> &str {
+        if self.username.is_empty() { &self.email } else { &self.username }
+    }
+
+    pub fn smtp_target(&self) -> Target {
+        Target {
+            host: self.smtp_host.clone(),
+            port: self.smtp_port,
+            tls: match self.smtp_security.as_str() {
+                "starttls" => TlsMode::Required,
+                "plain" => TlsMode::Off,
+                _ => TlsMode::Implicit,
+            },
+            verify: self.verify,
+            auth: Some((self.login_name().to_string(), self.password.clone())),
+        }
+    }
+
+    pub async fn connect(&self) -> Res<Imap> {
+        let mut c = Imap::connect(&self.imap_host, self.imap_port, self.imap_security(), self.verify).await?;
+        c.login(self.login_name(), &self.password).await?;
+        Ok(c)
+    }
+}
+
+fn key(owner: &str) -> String {
+    format!("accounts:{owner}")
+}
+
+pub async fn load(app: &App, owner: &str) -> Res<Vec<Account>> {
+    Ok(app.store.kv_json(&key(owner)).await?.unwrap_or_default())
+}
+
+pub async fn save(app: &App, owner: &str, list: &[Account]) -> Res<()> {
+    app.store.kv_put_json(&key(owner), &list).await
+}
+
+/// New mail since the last run; the first run takes the latest 50 messages.
+pub async fn sync(app: &Arc<App>, owner: &str, acc: &mut Account) -> Res<usize> {
+    let mut c = acc.connect().await?;
+    let m = c.select("INBOX").await?;
+    if m.uid_validity != acc.uid_validity {
+        acc.uid_validity = m.uid_validity;
+        acc.last_uid = m.uid_next.saturating_sub(51);
+    }
+    let uids = c.uids_from(acc.last_uid + 1).await?;
+    let mut n = 0;
+    for uid in uids.into_iter().filter(|u| *u > acc.last_uid).take(200) {
+        if let Some(raw) = c.fetch(uid).await? {
+            let mut msg = format!("X-Wren-Account: {}\r\n", acc.email).into_bytes();
+            msg.extend_from_slice(&raw);
+            delivery::store_local(app, owner, &msg, &Verdict::default(), None).await?;
+            n += 1;
+        }
+        acc.last_uid = uid;
+    }
+    c.logout().await;
+    acc.imported += n as u64;
+    Ok(n)
+}
+
+pub async fn sync_owner(app: &Arc<App>, owner: &str, only: Option<&str>) -> Res<usize> {
+    let mut list = load(app, owner).await?;
+    let mut total = 0;
+    let mut first_error = None;
+    for acc in list.iter_mut().filter(|a| a.enabled && only.is_none_or(|id| a.id == id)) {
+        match sync(app, owner, acc).await {
+            Ok(n) => {
+                total += n;
+                acc.last_error = None;
+                if n > 0 {
+                    crate::info!("fetched {n} message(s) from {} for {owner}", acc.email);
+                }
+            }
+            Err(e) => {
+                crate::warn!("fetching {} for {owner} failed: {e}", acc.email);
+                first_error.get_or_insert_with(|| e.to_string());
+                acc.last_error = Some(e.to_string());
+            }
+        }
+        acc.last_sync = util::now();
+    }
+    // A sync can take a while; keep changes the user made meanwhile and only update sync state.
+    let mut current = load(app, owner).await?;
+    for cur in current.iter_mut() {
+        if let Some(done) = list.iter().find(|a| a.id == cur.id) {
+            cur.uid_validity = done.uid_validity;
+            cur.last_uid = done.last_uid;
+            cur.last_sync = done.last_sync;
+            cur.last_error = done.last_error.clone();
+            cur.imported = done.imported;
+        }
+    }
+    save(app, owner, &current).await?;
+    match (only, first_error) {
+        (Some(_), Some(e)) => Err(e.into()),
+        _ => Ok(total),
+    }
+}
+
+pub async fn run(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        let Ok(users) = app.store.users().await else { continue };
+        for u in users.iter().filter(|u| !u.disabled) {
+            if let Err(e) = sync_owner(&app, &u.address, None).await {
+                crate::warn!("account sync for {}: {e}", u.address);
+            }
+        }
+    }
+}
+
+pub async fn send(acc: &Account, helo: &str, rcpts: &[String], raw: &[u8]) -> Res<()> {
+    match client::send(&acc.smtp_target(), helo, &acc.email, rcpts, raw).await {
+        Ok(outcomes) => {
+            let failed: Vec<String> = rcpts
+                .iter()
+                .zip(outcomes)
+                .filter_map(|(r, o)| match o {
+                    Outcome::Sent => None,
+                    Outcome::Temp(m) | Outcome::Perm(m) => Some(format!("{r}: {m}")),
+                })
+                .collect();
+            if failed.is_empty() { Ok(()) } else { Err(format!("{} refused: {}", acc.smtp_host, failed.join("; ")).into()) }
+        }
+        Err(f) => Err(f.msg.into()),
+    }
+}

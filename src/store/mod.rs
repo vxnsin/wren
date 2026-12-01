@@ -31,6 +31,7 @@ pub struct Summary {
     pub list_unsubscribe: Option<String>,
     pub one_click: bool,
     pub message_id: Option<String>,
+    pub account: Option<String>,
 }
 
 impl Summary {
@@ -54,6 +55,7 @@ impl Summary {
             list_unsubscribe: mime::get(&h, "list-unsubscribe").map(str::to_string),
             one_click: mime::get(&h, "list-unsubscribe-post").is_some_and(|v| v.to_ascii_lowercase().contains("one-click")),
             message_id: mime::get(&h, "message-id").map(str::to_string),
+            account: mime::get(&h, "x-wren-account").map(str::to_string),
             ..Default::default()
         }
     }

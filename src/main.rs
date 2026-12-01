@@ -157,6 +157,7 @@ async fn run(path: Option<&Path>) -> Res<()> {
         tokio::spawn(api::serve(app.clone(), l));
     }
     tokio::spawn(queue::run(app.clone()));
+    tokio::spawn(wren::accounts::run(app.clone()));
 
     let s = app.settings();
     rows.push(("storage".into(), format!("{} ({})", app.store.kind(), util::mask_url(&app.cfg.storage.url))));

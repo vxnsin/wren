@@ -451,7 +451,7 @@ function drawList() {
       h('span', { class: 'from' }, c === 'sent' ? 'To: ' + (m.to || '') : (m.from_name || m.from || '(unknown sender)')),
       h('span', { class: 'time' }, h('span', { class: 'flags' }, star, m.attachments ? icon('clip') : null), ' ', fmtTime(m.received)),
       h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' && m.spam_score > 0 ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'Spam score' }, 'score ' + m.spam_score.toFixed(1)) : null),
-      h('span', { class: 'prev' }, m.preview));
+      h('span', { class: 'prev' }, m.account ? h('span', { class: 'badge', style: 'margin-right:6px' }, 'via ' + viaName(m.account)) : null, m.preview));
   });
   const empty = !items.length ? h('div', { class: 'empty' }, bird(view.q ? 'search' : c === 'inbox' ? 'sleep' : 'sit'), h('div', {}, view.q ? 'Nothing matches your search.' : c === 'inbox' ? 'All caught up.' : 'Nothing here.')) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
@@ -582,11 +582,13 @@ function reply(r, forward) {
   const m = r.message, hd = r.headers || {};
   const quoted = (r.text || '').split('\n').map((l) => '> ' + l).join('\n');
   const when = fmtFull(m.received);
+  const via = (me.accounts || []).find((a) => a.email === m.account);
+  const account = via ? via.id : undefined;
   if (forward) {
-    compose({ subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
+    compose({ account, subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
       text: '\n\n---------- Forwarded message ----------\nFrom: ' + (hd.from || m.from) + '\nDate: ' + when + '\nSubject: ' + m.subject + '\nTo: ' + (hd.to || '') + '\n\n' + (r.text || '') });
   } else {
-    compose({ to: hd.reply_to || hd.from || m.from, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
+    compose({ account, to: hd.reply_to || hd.from || m.from, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
       text: '\n\nOn ' + when + ', ' + (m.from_name || m.from) + ' wrote:\n' + quoted, in_reply_to: hd.message_id });
   }
 }
@@ -615,13 +617,18 @@ function compose(pre) {
     }
     picker.value = '';
   });
+  const own = (me.user.name ? me.user.name + ' ' : '') + '<' + me.user.address + '>';
+  const external = (me.accounts || []).filter((a) => a.enabled);
+  const fromSelect = h('select', {}, h('option', { value: '' }, own),
+    external.map((a) => h('option', { value: a.id, selected: pre.account === a.id }, a.email + ' (' + providerName(a.provider) + ')')));
+  if (!external.length) fromSelect.disabled = true;
   const send = h('button', { class: 'btn primary' }, icon('sent'), 'Send');
   const close = () => overlay.remove();
   const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay && confirm('Discard this message?')) close(); } },
     h('div', { class: 'sheet', role: 'dialog', 'aria-label': 'New message' },
       h('header', {}, h('b', {}, pre.subject ? pre.subject : 'New message'), h('button', { class: 'btn small icon ghost', title: 'Close', onclick: close }, icon('x'))),
       h('div', { class: 'form' },
-        h('div', { class: 'line' }, h('span', {}, 'From'), h('span', { class: 'muted', style: 'color:var(--text)' }, (me.user.name ? me.user.name + ' ' : '') + '<' + me.user.address + '>')),
+        h('label', { class: 'line' }, h('span', {}, 'From'), fromSelect),
         h('label', { class: 'line' }, h('span', {}, 'To'), h('div', { class: 'row' }, h('div', { class: 'grow' }, to),
           h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); } }, 'Cc/Bcc'))),
         ccLine, bccLine,
@@ -634,6 +641,7 @@ function compose(pre) {
     const body = { to: split(to.value), cc: split(cc.value), bcc: split(bcc.value), subject: subject.value, text: text.value,
       attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })) };
     if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
+    if (fromSelect.value) body.account = fromSelect.value;
     if (!body.to.length && !body.cc.length && !body.bcc.length) throw new Error('Add a recipient');
     await api('POST', 'send', body);
     toast('Sent');
@@ -765,7 +773,85 @@ async function pageSettings() {
       h('h3', { style: 'margin-top:18px' }, 'Rules'), h('p', {}, 'Checked in order when mail arrives. The first match wins.'), rulesBox,
       h('h3', { style: 'margin-top:18px' }, 'Blocked senders'), h('p', {}, 'An address, or a domain such as @shop.example. Their mail goes to Trash.'), chipEditor(p.blocked, 'spam@shop.example or @shop.example'),
       h('div', { style: 'margin-top:14px' }, saveSorting)),
+    accountsSection(),
     h('div', { class: 'section' }, h('h3', {}, 'API tokens'), h('p', {}, 'For scripts that send or read your mail over the API. See docs/api.md in the repository.'), tokensBox));
+}
+
+const PROVIDERS = {
+  gmail: { name: 'Gmail', help: 'Turn on 2-step verification for your Google account, then create an app password at myaccount.google.com/apppasswords and paste it here.' },
+  icloud: { name: 'iCloud', help: 'Create an app-specific password at account.apple.com under Sign-In and Security, and use your iCloud address.' },
+  proton: { name: 'Proton', help: 'Proton has no direct IMAP. Install Proton Mail Bridge on the machine that runs wren, sign in there, and use the password the Bridge shows.' },
+  outlook: { name: 'Outlook', help: 'Microsoft only allows OAuth sign-in for Outlook.com and Hotmail, which wren does not support. Forward your Outlook mail to your wren address instead (Outlook settings > Mail > Forwarding).', blocked: true },
+  yahoo: { name: 'Yahoo', help: 'Create an app password in your Yahoo account security settings.' },
+  gmx: { name: 'GMX', help: 'Allow IMAP access in the GMX settings under POP3 & IMAP, then use your normal password.' },
+  webde: { name: 'WEB.DE', help: 'Allow IMAP access in the WEB.DE settings under POP3 & IMAP, then use your normal password.' },
+  other: { name: 'Other (IMAP)', help: 'Any provider with IMAP and SMTP. Enter the servers from your provider’s help page.' },
+};
+const providerName = (p) => (PROVIDERS[p] || PROVIDERS.other).name;
+function viaName(email) {
+  const acc = (me.accounts || []).find((a) => a.email === email);
+  return acc ? providerName(acc.provider) : email;
+}
+
+function accountsSection() {
+  const box = h('div', {});
+  const draw = async () => {
+    let list = [];
+    try { list = await api('GET', 'me/accounts'); } catch (e) { toast(e.message, true); }
+    me.accounts = list;
+    const provider = h('select', {}, Object.entries(PROVIDERS).map(([k, v]) => h('option', { value: k }, v.name)));
+    const help = h('p', { class: 'muted', style: 'margin:4px 0 12px' });
+    const email = h('input', { type: 'email', placeholder: 'you@gmail.com', autocomplete: 'off' });
+    const user = h('input', { placeholder: 'only if it differs from the address', autocomplete: 'off' });
+    const pass = h('input', { type: 'password', autocomplete: 'new-password' });
+    const imapHost = h('input', { placeholder: 'imap.example.com' });
+    const imapPort = h('input', { type: 'number', value: 993 });
+    const smtpHost = h('input', { placeholder: 'smtp.example.com' });
+    const smtpPort = h('input', { type: 'number', value: 465 });
+    const manual = h('div', { class: 'grid2 hide' },
+      h('label', { class: 'field' }, h('span', {}, 'IMAP server'), imapHost), h('label', { class: 'field' }, h('span', {}, 'IMAP port (TLS)'), imapPort),
+      h('label', { class: 'field' }, h('span', {}, 'SMTP server'), smtpHost), h('label', { class: 'field' }, h('span', {}, 'SMTP port (465 TLS, 587 STARTTLS)'), smtpPort));
+    const connect = h('button', { class: 'btn primary' }, 'Connect');
+    const sync = () => {
+      const p = PROVIDERS[provider.value];
+      help.textContent = p.help;
+      manual.classList.toggle('hide', provider.value !== 'other');
+      connect.disabled = !!p.blocked;
+    };
+    provider.addEventListener('change', sync);
+    sync();
+    connect.addEventListener('click', busy(connect, async () => {
+      const body = { provider: provider.value, email: email.value, username: user.value, password: pass.value };
+      if (provider.value === 'other') {
+        const sp = Number(smtpPort.value);
+        Object.assign(body, { imap_host: imapHost.value, imap_port: Number(imapPort.value), imap_security: 'tls',
+          smtp_host: smtpHost.value, smtp_port: sp, smtp_security: sp === 587 ? 'starttls' : 'tls' });
+      }
+      await api('POST', 'me/accounts', body);
+      toast('Connected, fetching the latest 50 messages');
+      draw();
+      setTimeout(() => { refreshCounts(); if (mailEl) loadList(true); }, 4000);
+    }));
+    put(box,
+      list.length ? h('table', { style: 'margin-bottom:16px' }, h('tbody', {}, list.map((a) => h('tr', {},
+        h('td', {}, h('b', {}, a.email), h('div', { class: 'muted', style: 'font-size:12px' }, providerName(a.provider) + ' · ' + a.imap_host)),
+        h('td', { style: 'font-size:12.5px' }, a.last_error ? h('span', { class: 'badge warn', title: a.last_error }, 'error') : h('span', { class: 'badge good' }, 'ok'),
+          ' ', h('span', { class: 'muted' }, a.last_sync ? 'checked ' + fmtTime(a.last_sync) : 'not checked yet', ' · ' + a.imported + ' fetched'),
+          a.last_error ? h('div', { class: 'muted', style: 'font-size:12px;overflow-wrap:anywhere' }, a.last_error) : null),
+        h('td', { class: 'actions' },
+          h('button', { class: 'btn small', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', 'me/accounts/' + a.id + '/sync'); toast(r.fetched ? r.fetched + ' new' : 'No new mail'); draw(); refreshCounts(); } catch (er) { toast(er.message, true); draw(); } finally { b.disabled = false; } } }, icon('refresh'), 'Fetch now'), ' ',
+          h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Disconnect ' + a.email + '? Mail already fetched stays.')) return; await api('DELETE', 'me/accounts/' + a.id); draw(); } }, 'Remove')))))) : null,
+      h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Provider'), provider), h('div', {})),
+      help,
+      h('div', { class: 'grid2' },
+        h('label', { class: 'field' }, h('span', {}, 'Address'), email),
+        h('label', { class: 'field' }, h('span', {}, 'App password'), pass),
+        h('label', { class: 'field' }, h('span', {}, 'Login name'), user)),
+      manual, connect);
+  };
+  draw();
+  return h('div', { class: 'section' }, h('h3', {}, 'Other mail accounts'),
+    h('p', {}, 'wren fetches new mail from these accounts every two minutes and sorts it like the rest. You can also send from them.'), box);
 }
 
 function renderShellKeep() { const hash = location.hash; renderShell(); location.hash = hash; route(); }
@@ -999,6 +1085,7 @@ async function boot() {
     }
   }
   try { me = await api('GET', 'me'); } catch { token = null; local.set('wren.token', null); return boot(); }
+  if (me.user.address) me.accounts = await api('GET', 'me/accounts').catch(() => []);
   mailEl = null;
   renderShell();
   route();

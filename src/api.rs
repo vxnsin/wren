@@ -20,7 +20,7 @@ use crate::app::{App, Resolve, Target, hash_blocking};
 use crate::delivery::{self, Envelope, Refused};
 use crate::settings::{self, BUILTIN_CATEGORIES, Prefs, RelayMode, Settings};
 use crate::store::{Summary, UserRecord};
-use crate::{BoxErr, VERSION, dns, httpc, mime, util, web, webhook};
+use crate::{BoxErr, VERSION, accounts, dns, httpc, mime, util, web, webhook};
 
 type Resp = Response<Full<Bytes>>;
 
@@ -301,6 +301,28 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
             }
         }
         ("POST", ["send"]) => send(cx, &c).await,
+        ("GET", ["me", "accounts"]) => {
+            let own = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let list: Vec<_> = accounts::load(app, &own).await?.iter().map(|a| a.public()).collect();
+            ok(json!(list))
+        }
+        ("POST", ["me", "accounts"]) => add_account(cx, &c).await,
+        ("DELETE", ["me", "accounts", id]) => {
+            let own = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let mut list = accounts::load(app, &own).await?;
+            let before = list.len();
+            list.retain(|a| a.id != *id);
+            if list.len() == before {
+                return Err(not_found());
+            }
+            accounts::save(app, &own, &list).await?;
+            ok(json!({ "ok": true }))
+        }
+        ("POST", ["me", "accounts", id, "sync"]) => {
+            let own = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let n = accounts::sync_owner(app, &own, Some(id)).await.map_err(|e| E(502, e.to_string()))?;
+            ok(json!({ "fetched": n }))
+        }
         ("GET", ["newsletters"]) => newsletters(cx, &c).await,
         ("POST", ["newsletters", "unsubscribe"]) => unsubscribe(cx, &c).await,
         _ if segs.first() == Some(&"admin") => {
@@ -615,6 +637,7 @@ struct SendBody {
     #[serde(default)]
     attachments: Vec<Attachment>,
     raw: Option<String>,
+    account: Option<String>,
 }
 
 fn addresses(list: &[String]) -> Result<Vec<String>, E> {
@@ -645,15 +668,23 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     let app = cx.app;
     let b: SendBody = parse(cx.body)?;
     let s = app.settings();
-    let from = match (&b.from, &c.address) {
-        (Some(f), Some(own)) if !c.admin && f.trim().to_ascii_lowercase() != *own => {
+    let external = match (&b.account, &c.address) {
+        (Some(id), Some(own)) => {
+            Some(accounts::load(app, own).await?.into_iter().find(|a| &a.id == id).ok_or_else(|| bad("unknown account"))?)
+        }
+        (Some(_), None) => return Err(bad("this token has no accounts")),
+        _ => None,
+    };
+    let from = match (&external, &b.from, &c.address) {
+        (Some(acc), _, _) => acc.email.clone(),
+        (None, Some(f), Some(own)) if !c.admin && f.trim().to_ascii_lowercase() != *own => {
             return Err(E(403, "you can only send as your own address".into()));
         }
-        (Some(f), _) => f.trim().to_ascii_lowercase(),
-        (None, Some(own)) => own.clone(),
-        (None, None) => return Err(bad("from is required with this token")),
+        (None, Some(f), _) => f.trim().to_ascii_lowercase(),
+        (None, None, Some(own)) => own.clone(),
+        (None, None, None) => return Err(bad("from is required with this token")),
     };
-    if !util::valid_address(&from) || !s.is_local_domain(util::domain_of(&from)) {
+    if external.is_none() && (!util::valid_address(&from) || !s.is_local_domain(util::domain_of(&from))) {
         return Err(bad("from must be an address on one of your domains"));
     }
     let to = addresses(&b.to)?;
@@ -693,6 +724,14 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     if raw.len() > s.max_message_bytes() {
         return Err(E(413, "message too big".into()));
     }
+    if let (Some(acc), Some(own)) = (&external, &c.address) {
+        accounts::send(acc, &s.hostname, &rcpts, &raw).await.map_err(|e| E(502, e.to_string()))?;
+        let mut copy = format!("X-Wren-Account: {}\r\n", acc.email).into_bytes();
+        copy.extend_from_slice(&raw);
+        let stored = delivery::store_local(app, own, &copy, &crate::spam::Verdict::default(), Some("sent")).await?;
+        crate::info!("api: <{from}> sent through {} to {} recipient(s)", acc.smtp_host, rcpts.len());
+        return ok(json!({ "id": stored.id, "recipients": rcpts.len() }));
+    }
     let targets = targets_for(app, &rcpts).await?;
     let env = Envelope { from: from.clone(), targets, peer: None, helo: s.hostname.clone(), user: Some(from.clone()) };
     match delivery::deliver(app, &env, &raw).await {
@@ -703,6 +742,75 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
         Err(Refused::Reject(m)) => Err(bad(m)),
         Err(Refused::Temp(m)) => Err(E(503, m)),
     }
+}
+
+async fn add_account(cx: &Cx<'_>, c: &Caller) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        provider: String,
+        email: String,
+        #[serde(default)]
+        username: String,
+        password: String,
+        imap_host: Option<String>,
+        imap_port: Option<u16>,
+        imap_security: Option<String>,
+        smtp_host: Option<String>,
+        smtp_port: Option<u16>,
+        smtp_security: Option<String>,
+    }
+    let app = cx.app;
+    let own = c.address.clone().ok_or_else(|| bad("no account"))?;
+    let b: Body = parse(cx.body)?;
+    let email = b.email.trim().to_ascii_lowercase();
+    if !util::valid_address(&email) {
+        return Err(bad("that is not an email address"));
+    }
+    if b.password.is_empty() {
+        return Err(bad("the password is missing"));
+    }
+    let mut acc = accounts::Account {
+        id: util::new_id(),
+        provider: b.provider.clone(),
+        email: email.clone(),
+        username: clean_line(&b.username)?.to_string(),
+        password: b.password,
+        enabled: true,
+        ..Default::default()
+    };
+    match accounts::preset(&b.provider) {
+        Some(p) => {
+            (acc.imap_host, acc.imap_port, acc.imap_security) = (p.imap.0.into(), p.imap.1, p.imap.2.into());
+            (acc.smtp_host, acc.smtp_port, acc.smtp_security) = (p.smtp.0.into(), p.smtp.1, p.smtp.2.into());
+            acc.verify = p.verify;
+        }
+        None => {
+            acc.imap_host = clean_line(b.imap_host.as_deref().unwrap_or(""))?.to_string();
+            acc.smtp_host = clean_line(b.smtp_host.as_deref().unwrap_or(""))?.to_string();
+            if acc.imap_host.is_empty() || acc.smtp_host.is_empty() {
+                return Err(bad("enter the IMAP and SMTP server"));
+            }
+            acc.imap_port = b.imap_port.unwrap_or(993);
+            acc.smtp_port = b.smtp_port.unwrap_or(465);
+            acc.imap_security = b.imap_security.unwrap_or_else(|| "tls".into());
+            acc.smtp_security = b.smtp_security.unwrap_or_else(|| "tls".into());
+            acc.verify = true;
+        }
+    }
+    let mut list = accounts::load(app, &own).await?;
+    if list.iter().any(|a| a.email == email) {
+        return Err(E(409, "that account is connected already".into()));
+    }
+    let imap = acc.connect().await.map_err(|e| bad(format!("could not log in to {}: {e}", acc.imap_host)))?;
+    imap.logout().await;
+    list.push(acc.clone());
+    accounts::save(app, &own, &list).await?;
+    let app2 = app.clone();
+    let id = acc.id.clone();
+    tokio::spawn(async move {
+        let _ = accounts::sync_owner(&app2, &own, Some(&id)).await;
+    });
+    ok(json!(acc.public()))
 }
 
 struct Unsub {

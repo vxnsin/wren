@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod api;
 pub mod app;
 pub mod auth;
@@ -6,6 +7,7 @@ pub mod config;
 pub mod delivery;
 pub mod dns;
 pub mod httpc;
+pub mod imap;
 pub mod log;
 pub mod mime;
 pub mod queue;
