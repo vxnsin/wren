@@ -159,7 +159,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .badge.accent { background: var(--accent-soft); color: var(--accent-text); }
 .empty { display: grid; place-items: center; align-content: center; text-align: center; color: var(--muted); padding: 60px 20px; gap: 10px; }
 .empty img { width: 64px; opacity: .8; }
-.bird-art { display: block; width: 96px; }
+.bird-art { display: block; width: 108px; }
 .bird-art svg { display: block; width: 100%; overflow: visible; }
 .bird-art svg > path, .bird-art svg > g { transform-box: fill-box; }
 .bird-art .tail { transform-box: fill-box; transform-origin: 90% 95%; animation: tail-flick 5s ease-in-out 1s infinite; }
@@ -170,6 +170,15 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .bird-art.fly .flap { transform-box: fill-box; transform-origin: 30% 100%; animation: flap .5s ease-in-out infinite alternate; }
 .bird-art.search .glass { transform-box: fill-box; transform-origin: 80% 80%; animation: peer 3s ease-in-out infinite; }
 .bird-art.letter svg { animation: bob 2.8s ease-in-out infinite; }
+.bird-art .prop { transform-box: fill-box; transform-origin: 50% 100%; }
+.bird-art.star .prop { animation: twinkle 2.4s ease-in-out infinite; transform-origin: center; }
+.bird-art.read .prop { animation: bob 3.4s ease-in-out infinite; }
+.bird-art.bell .ring { transform-origin: 50% 0; animation: ring 3s ease-in-out infinite; }
+.bird-art.plane .plane { animation: plane 3s ease-in-out infinite; }
+.bird-art.shield .prop, .bird-art.tag .prop { animation: bob 3s ease-in-out infinite; }
+@keyframes twinkle { 50% { transform: scale(1.15) rotate(12deg); } }
+@keyframes ring { 0%, 70%, 100% { transform: rotate(0) } 76% { transform: rotate(14deg) } 82% { transform: rotate(-12deg) } 88% { transform: rotate(8deg) } 94% { transform: rotate(-4deg) } }
+@keyframes plane { 50% { transform: translate(3px, -4px) rotate(-4deg); } }
 @keyframes tail-flick { 0%, 85%, 100% { transform: rotate(0) } 90% { transform: rotate(-12deg) } 95% { transform: rotate(4deg) } }
 @keyframes eye-blink { 0%, 94% { transform: scaleY(1) } 95% { transform: scaleY(.1) } }
 @keyframes breathe { 50% { transform: scaleY(.97) } }

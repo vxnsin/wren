@@ -108,12 +108,39 @@ const BIRDS = {
   fly: '<g transform="rotate(-8 55 45)">' + BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye +
     '<path class="flap" d="M40 40 C42 20 56 6 72 6 C64 16 60 28 58 40 Z" fill="#fbbf24"/></g>' +
     '<path d="M2 70 h14 M8 80 h18" fill="none" stroke="#a8a29e" stroke-opacity=".5" stroke-width="2.4" stroke-linecap="round"/>',
+  star: BIRD.tail + BIRD.body + BIRD.beak + '<circle class="eye" cx="80" cy="24.5" r="3.2" fill="#1c1917"/>' + BIRD.wing + BIRD.legs +
+    '<g class="prop"><path d="M104 -6 l3.2 6.6 7.2 1 -5.2 5 1.2 7.2 -6.4 -3.4 -6.4 3.4 1.2 -7.2 -5.2 -5 7.2 -1z" fill="#fbbf24"/>' +
+    '<path d="M118 -4 l3 -3 M120 8 h4 M90 -6 l-3 -3" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/></g>',
+  read: BIRD.tail + BIRD.body + BIRD.eye + BIRD.wing + BIRD.legs + BIRD.beak +
+    '<g class="prop"><path d="M84 30 h28 v26 h-26 a2 2 0 0 1 -2 -2 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2"/>' +
+    '<path d="M89 36 h18 M89 41 h18 M89 46 h12 M89 51 h15" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/></g>',
+  bell: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="prop ring"><path d="M100 76 h22 l-3 -4 v-10 a8 8 0 0 0 -16 0 v10 z" fill="#fbbf24"/><circle cx="111" cy="80" r="3" fill="#fbbf24"/><path d="M111 52 v-3" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/></g>',
+  plane: BIRD.tail + BIRD.body + BIRD.beak + '<circle class="eye" cx="80" cy="24.5" r="3.2" fill="#1c1917"/>' + BIRD.wing + BIRD.legs +
+    '<g class="prop plane"><path d="M100 4 l24 -10 -8 24 -5 -8 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/><path d="M111 10 l13 -16" stroke="#a8a29e" stroke-width="2"/></g>' +
+    '<path d="M86 18 q6 -6 12 -10" fill="none" stroke="#a8a29e" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>',
+  shield: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="prop"><path d="M110 44 l12 4.5 v9 c0 8 -5.5 12.5 -12 15 c-6.5 -2.5 -12 -7 -12 -15 v-9 z" fill="#15803d"/><path d="M104.5 58 l4 4 7 -8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g>',
+  bin: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="prop"><path d="M100 56 h22 M106 56 v-3 h10 v3 M102 56 l2 24 h14 l2 -24" fill="none" stroke="#a8a29e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>',
+  tag: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="prop"><path d="M102 52 h14 l8 8 -8 8 h-14 z" fill="#fbbf24"/><circle cx="106.5" cy="60" r="2" fill="#1b1816"/></g>',
+};
+
+const EMPTY = {
+  inbox: ['sleep', 'All caught up.'],
+  starred: ['star', 'No starred mail yet. Star a message to keep it here.'],
+  newsletters: ['read', 'No newsletters. Nice and quiet.'],
+  notifications: ['bell', 'No notifications.'],
+  sent: ['plane', 'Nothing sent yet.'],
+  spam: ['shield', 'No spam. The filter is keeping watch.'],
+  trash: ['bin', 'Trash is empty.'],
 };
 
 function bird(kind) {
   const wrap = document.createElement('span');
   wrap.className = 'bird-art ' + kind;
-  wrap.innerHTML = '<svg viewBox="-2 -10 118 98" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">' +
+  wrap.innerHTML = '<svg viewBox="-2 -12 130 100" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">' +
     '<stop offset="0" stop-color="#ea580c"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>' + (BIRDS[kind] || BIRDS.sit) + '</svg>';
   return wrap;
 }
@@ -453,7 +480,8 @@ function drawList() {
       h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' && m.spam_score > 0 ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'Spam score' }, 'score ' + m.spam_score.toFixed(1)) : null),
       h('span', { class: 'prev' }, m.account ? h('span', { class: 'badge', style: 'margin-right:6px' }, 'via ' + viaName(m.account)) : null, m.preview));
   });
-  const empty = !items.length ? h('div', { class: 'empty' }, bird(view.q ? 'search' : c === 'inbox' ? 'sleep' : 'sit'), h('div', {}, view.q ? 'Nothing matches your search.' : c === 'inbox' ? 'All caught up.' : 'Nothing here.')) : null;
+  const [art, note] = view.q ? ['search', 'Nothing matches your search.'] : EMPTY[c] || ['tag', 'Nothing in this category yet.'];
+  const empty = !items.length ? h('div', { class: 'empty' }, bird(art), h('div', {}, note)) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
   put(listEl, head, ...items, empty, more);
 }
@@ -694,7 +722,7 @@ async function pageNewsletters() {
   page('Unsubscribe', 'Every mailing list that writes to you, by sender. Unsubscribing uses the one-click method when the sender offers it.',
     r.senders.length
       ? h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Sender'), h('th', {}, 'Latest'), h('th', {}, 'Mails'), h('th', {}, ''), h('th', {}, ''))), h('tbody', {}, rows)))
-      : h('div', { class: 'section empty' }, bird('sit'), 'No mailing lists yet.'));
+      : h('div', { class: 'section empty' }, bird('read'), 'No mailing lists yet.'));
 }
 
 function chipEditor(list, placeholder, onChange) {
