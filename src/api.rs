@@ -675,7 +675,28 @@ async fn read_message(cx: &Cx<'_>, c: &Caller, id: &str) -> R {
             }
         }
     }
-    let attachments: Vec<_> = p.attachments.iter().filter(|a| a.content_id.is_none() || !a.content_type.starts_with("image/")).collect();
+    let mut attachments = Vec::new();
+    for a in p.attachments.iter().filter(|a| a.content_id.is_none() || !a.content_type.starts_with("image/")) {
+        let (mut warning, mut danger) = (None, false);
+        if let Some((_, data)) = p.attachment(a.index) {
+            match crate::archive::inspect(data) {
+                Some(crate::archive::Finding::Bomb(why)) => (warning, danger) = (Some(format!("Looks like a zip bomb: {why}")), true),
+                Some(crate::archive::Finding::Note(why)) => warning = Some(format!("This archive {why}")),
+                None => {}
+            }
+            if !danger {
+                if let Some(r) = crate::virustotal::cached(cx.app, &crate::virustotal::sha256_hex(data)).await {
+                    if let Some(w) = r.warning() {
+                        (warning, danger) = (Some(w), r.malicious > 0);
+                    }
+                }
+            }
+        }
+        attachments.push(json!({
+            "index": a.index, "filename": a.filename, "content_type": a.content_type, "size": a.size,
+            "content_id": a.content_id, "warning": warning, "danger": danger,
+        }));
+    }
     let header = |n: &str| mime::get(&h, n).map(mime::decode_words);
     ok(json!({
         "message": s,
@@ -1156,6 +1177,9 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             let old = app.settings();
             if new.relay.password == "********" {
                 new.relay.password = old.relay.password;
+            }
+            if new.security.virustotal_key == "********" {
+                new.security.virustotal_key = old.security.virustotal_key;
             }
             app.save_settings(new).await.map_err(|e| bad(e.to_string()))?;
             ok(json!(app.settings().public()))

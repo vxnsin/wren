@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod api;
 pub mod app;
+pub mod archive;
 pub mod auth;
 pub mod avatar;
 pub mod client;
@@ -20,6 +21,7 @@ pub mod store;
 pub mod tls;
 pub mod update;
 pub mod util;
+pub mod virustotal;
 pub mod web;
 pub mod webhook;
 pub mod wire;

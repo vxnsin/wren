@@ -26,6 +26,14 @@ pub struct Settings {
     pub bimi_logo: String,
     pub bimi_certificate: String,
     pub updates: UpdateSettings,
+    pub security: SecuritySettings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SecuritySettings {
+    /// Optional; attachments are then looked up by hash on VirusTotal.
+    pub virustotal_key: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
@@ -102,6 +110,7 @@ impl Default for Settings {
             bimi_logo: String::new(),
             bimi_certificate: String::new(),
             updates: UpdateSettings::default(),
+            security: SecuritySettings::default(),
         }
     }
 }
@@ -184,6 +193,9 @@ impl Settings {
         let mut s = self.clone();
         if !s.relay.password.is_empty() {
             s.relay.password = "********".into();
+        }
+        if !s.security.virustotal_key.is_empty() {
+            s.security.virustotal_key = "********".into();
         }
         s
     }

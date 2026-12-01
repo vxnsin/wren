@@ -178,6 +178,24 @@ pub async fn check(app: &App, cx: &Context<'_>, raw: &[u8]) -> Verdict {
             }
         }
     }
+    for (i, a) in parsed.attachments.iter().filter(|a| a.content_id.is_none()).take(10).enumerate() {
+        let Some((_, data)) = parsed.attachment(a.index) else { continue };
+        match crate::archive::inspect(data) {
+            Some(crate::archive::Finding::Bomb(why)) => v.add(6.0, format!("{} looks like a zip bomb: {why}", a.filename)),
+            Some(crate::archive::Finding::Note(why)) => v.add(0.5, format!("{} {why}", a.filename)),
+            None => {}
+        }
+        // The free VirusTotal key allows four lookups a minute.
+        if i < 4 {
+            if let Some(r) = crate::virustotal::lookup(app, &crate::virustotal::sha256_hex(data)).await {
+                match (r.malicious, r.warning()) {
+                    (m, Some(w)) if m >= 2 => v.add(10.0, format!("{}: {w}", a.filename)),
+                    (_, Some(w)) => v.add(2.0, format!("{}: {w}", a.filename)),
+                    _ => {}
+                }
+            }
+        }
+    }
     v.score = (v.score * 10.0).round() / 10.0;
     v
 }

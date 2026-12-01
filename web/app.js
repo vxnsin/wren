@@ -9,7 +9,7 @@ const local = {
 let token = local.get('wren.token');
 let me = null;
 let counts = {};
-const view = { category: 'inbox', q: '', messages: [], offset: 0, done: false, open: null, images: false, loading: false, sel: new Set(), anchor: null };
+const view = { category: 'inbox', q: '', messages: [], offset: 0, done: false, open: null, images: false, loading: false, sel: new Set(), anchor: null, selecting: false };
 
 // ---------- helpers ----------
 
@@ -59,6 +59,8 @@ const ICONS = {
   download: 'M12 3v12|M7 10l5 5 5-5|M4 21h16',
   image: 'M4 4h16v16H4z|M4 16l5-5 5 5|M14 14l2-2 4 4|M15 8h.01',
   check: 'M5 12l5 5 9-10',
+  select: 'M4 4h16v16H4z|M8 12l3 3 5-6',
+  alert: 'M12 3l10 18H2z|M12 10v4|M12 17.5v.5',
   x: 'M6 6l12 12|M18 6L6 18',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.7L20 8|M20 3v5h-5',
   menu: 'M4 6h16|M4 12h16|M4 18h16',
@@ -297,6 +299,121 @@ async function download(path, name) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------- attachments ----------
+
+function previewKind(a) {
+  const t = (a.content_type || '').toLowerCase(), n = (a.filename || '').toLowerCase();
+  if (/^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(t) || /\.(png|jpe?g|gif|webp|avif|bmp)$/.test(n)) return 'image';
+  if (t === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
+  if (/^text\/(plain|csv)$/.test(t) || /\.(txt|csv|log|md)$/.test(n)) return 'text';
+  return null;
+}
+
+const previewCache = new Map();
+async function previewUrl(id, a, kind) {
+  const key = id + '/' + a.index;
+  if (!previewCache.has(key)) {
+    previewCache.set(key, api('GET', 'messages/' + id + '/attachments/' + a.index).then(async (blob) => {
+      if (kind === 'text') return (await blob.slice(0, 64 << 10).text());
+      const type = kind === 'pdf' ? 'application/pdf' : (a.content_type || 'image/png');
+      return URL.createObjectURL(new Blob([blob], { type }));
+    }));
+  }
+  try { return await previewCache.get(key); } catch (e) { previewCache.delete(key); throw e; }
+}
+
+function previewBody(kind, src, name) {
+  if (kind === 'image') return h('img', { src, alt: name });
+  if (kind === 'pdf') return h('iframe', { src: src + '#toolbar=0&navpanes=0', title: name });
+  return h('pre', {}, src);
+}
+
+function saveAttachment(id, a) {
+  if (a.danger && !confirm(a.filename + '\n\n' + a.warning + '\n\nDownload it anyway?')) return;
+  download('messages/' + id + '/attachments/' + a.index, a.filename);
+}
+
+let hoverEl = null, hoverTimer = null;
+function hideHover() { clearTimeout(hoverTimer); if (hoverEl) { hoverEl.remove(); hoverEl = null; } }
+
+function fileChip(id, a) {
+  const kind = a.danger ? null : previewKind(a);
+  const chip = h('span', { class: 'file' + (a.danger ? ' danger' : a.warning ? ' warn' : ''), title: a.warning || (kind ? 'Click to preview' : 'Download'),
+    onclick: () => { hideHover(); if (kind) openPreview(id, a, kind); else saveAttachment(id, a); } },
+  icon(a.warning ? 'alert' : 'clip'), a.filename, h('span', { class: 'muted' }, fmtSize(a.size)));
+  if (kind && matchMedia('(hover: hover)').matches) {
+    chip.addEventListener('mouseenter', () => {
+      hoverTimer = setTimeout(async () => {
+        hideHover();
+        const box = h('div', { class: 'hover-preview' }, h('div', { class: 'empty' }, 'Loading…'));
+        hoverEl = box;
+        document.body.append(box);
+        const r = chip.getBoundingClientRect();
+        const w = kind === 'pdf' ? 420 : 320, hgt = kind === 'pdf' ? 540 : 260;
+        box.style.width = w + 'px';
+        box.style.height = hgt + 'px';
+        box.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+        box.style.top = (r.bottom + hgt + 8 < innerHeight ? r.bottom + 6 : Math.max(8, r.top - hgt - 6)) + 'px';
+        try {
+          const src = await previewUrl(id, a, kind);
+          if (hoverEl === box) put(box, previewBody(kind, src, a.filename));
+        } catch { hideHover(); }
+      }, 350);
+    });
+    chip.addEventListener('mouseleave', hideHover);
+  }
+  return chip;
+}
+
+async function openPreview(id, a, kind) {
+  const body = h('div', { class: 'preview-body' }, h('div', { class: 'empty' }, 'Loading…'));
+  const close = () => overlay.remove();
+  const overlay = h('div', { class: 'overlay preview', onclick: (e) => { if (e.target === overlay) close(); } },
+    h('div', { class: 'preview-card' },
+      h('div', { class: 'preview-head' }, icon('clip'), h('b', { class: 'grow' }, a.filename), h('span', { class: 'muted' }, fmtSize(a.size)),
+        h('button', { class: 'btn small', onclick: () => saveAttachment(id, a) }, icon('download'), 'Download'),
+        h('button', { class: 'btn small icon ghost', title: 'Close', onclick: close }, icon('x'))),
+      body));
+  overlay.tabIndex = -1;
+  overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.body.append(overlay);
+  overlay.focus();
+  try { put(body, previewBody(kind, await previewUrl(id, a, kind), a.filename)); } catch (e) { put(body, h('div', { class: 'empty' }, e.message)); }
+}
+
+// ---------- links in spam ----------
+
+// Spam may link to phishing pages; send clicks through a page that asks first.
+function guardLinks(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const el of doc.querySelectorAll('a[href], area[href]')) {
+    const href = el.getAttribute('href').trim();
+    if (/^(https?:|mailto:)/i.test(href)) el.setAttribute('href', location.origin + '/#/go?u=' + encodeURIComponent(href));
+    else if (!href.startsWith('#')) el.removeAttribute('href');
+  }
+  return doc.documentElement.outerHTML;
+}
+
+function renderGo() {
+  const raw = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('u') || '';
+  let url = null;
+  try { url = new URL(raw); } catch { /* shown as invalid */ }
+  const ok = url && /^(https?|mailto):$/.test(url.protocol);
+  document.title = 'Open this link? · wren';
+  const copy = h('button', { class: 'btn' }, icon('copy'), 'Copy link');
+  copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(raw); toast('Link copied'); } catch { toast('Copying is blocked here, select the address instead', true); } });
+  put(root, h('div', { class: 'auth' }, h('div', { class: 'card go' },
+    h('div', { class: 'go-icon' }, icon('alert')),
+    h('h1', {}, 'Open this link?'),
+    h('p', { class: 'muted' }, 'It comes from a message in Spam. Links like this often lead to fake login pages or downloads that harm your computer.'),
+    ok ? h('div', { class: 'go-host' }, h('span', { class: 'muted' }, url.protocol === 'mailto:' ? 'Mail to' : 'Goes to'), h('b', {}, url.protocol === 'mailto:' ? url.pathname : url.hostname)) : h('div', { class: 'error' }, 'This is not a web address.'),
+    ok ? h('div', { class: 'go-url mono' }, raw) : null,
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: () => { window.close(); setTimeout(() => { location.href = '/'; }, 300); } }, 'Close'),
+      ok ? h('a', { class: 'btn', href: raw, rel: 'noopener noreferrer' }, 'Open anyway') : null,
+      ok ? copy : null))));
 }
 
 function busy(btn, fn) {
@@ -549,6 +666,7 @@ function renderShell() {
 }
 
 function route() {
+  if (location.hash.startsWith('#/go?')) { renderGo(); return; }
   if (!me) return;
   const parts = (location.hash.slice(1) || '/mail/inbox').split('/').filter(Boolean).map(decodeURIComponent);
   markNav();
@@ -572,6 +690,7 @@ function showMail(category, id, mailbox) {
     view.category = category;
     view.mailbox = mailbox || null;
     view.sel.clear();
+    view.selecting = false;
     closeMenu();
     if (boxChanged) live();
     listEl = h('section', { class: 'list' });
@@ -610,6 +729,7 @@ function drawList() {
   const title = view.q ? 'Search' : view.mailbox ? h('span', { title: view.mailbox }, view.mailbox) : label(c);
   const head = h('div', { class: 'head' }, h('h2', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none' }, title), boxPicker, h('span', { class: 'grow' }),
     (c === 'trash' || c === 'spam') && view.messages.length ? h('button', { class: 'btn small danger', onclick: emptyFolder }, 'Empty') : null,
+    view.messages.length ? h('button', { class: 'btn small icon ghost', title: 'Select messages', onclick: () => { view.selecting = true; drawList(); highlight(); } }, icon('select')) : null,
     h('button', { class: 'btn small icon ghost', title: 'Refresh', onclick: () => { loadList(true); refreshCounts(); } }, icon('refresh')));
   const items = view.messages.map((m) => {
     const star = h('span', { class: 'star' + (m.starred ? ' on' : '') }, m.starred ? icon('starred') : null);
@@ -626,8 +746,9 @@ function drawList() {
   const [art, note] = view.q ? ['search', 'Nothing matches your search.'] : EMPTY[c] || ['tag', 'Nothing in this category yet.'];
   const empty = !items.length ? h('div', { class: 'empty' }, bird(art), h('div', {}, note)) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
-  listEl.classList.toggle('selecting', view.sel.size > 0);
-  put(listEl, view.sel.size ? selectionBar() : head, ...items, empty, more);
+  const selecting = view.selecting || view.sel.size > 0;
+  listEl.classList.toggle('selecting', selecting);
+  put(listEl, selecting ? selectionBar() : head, ...items, empty, more);
 }
 
 function highlight() {
@@ -645,7 +766,7 @@ function itemClick(e, m) {
     drawList(); highlight();
     return;
   }
-  if (e.ctrlKey || e.metaKey || view.sel.size) {
+  if (e.ctrlKey || e.metaKey || view.sel.size || view.selecting) {
     toggleSel(m.id);
     return;
   }
@@ -659,7 +780,8 @@ function toggleSel(id) {
 }
 
 function clearSel() {
-  if (!view.sel.size) return;
+  if (!view.sel.size && !view.selecting) return;
+  view.selecting = false;
   view.sel.clear();
   view.anchor = null;
   drawList(); highlight();
@@ -693,6 +815,7 @@ async function bulk(msgs, change, text) {
     await Promise.all(msgs.map((m) => api('PATCH', 'messages/' + m.id, change)));
   } catch (e) { toast(e.message, true); }
   view.sel.clear();
+  view.selecting = false;
   if (change.category && msgs.some((m) => m.id === view.open)) location.hash = mailHref(view.category);
   loadList(true); refreshCounts();
   if (view.open && change.starred !== undefined && msgs.some((m) => m.id === view.open)) openMessage(view.open);
@@ -708,6 +831,7 @@ async function bulkDelete(msgs) {
     await Promise.all(msgs.map((m) => api('DELETE', 'messages/' + m.id)));
   } catch (e) { toast(e.message, true); }
   view.sel.clear();
+  view.selecting = false;
   if (msgs.some((m) => m.id === view.open)) location.hash = mailHref(view.category);
   loadList(true); refreshCounts();
   const n = msgs.length === 1 ? 'Message' : msgs.length + ' messages';
@@ -814,11 +938,11 @@ function selectionBar() {
   const cats = (me.categories || []).filter((c) => c !== 'sent' && c !== 'starred');
   const move = h('select', { class: 'btn small', style: 'width:auto', title: 'Move to', onchange: (e) => { if (e.target.value) bulk(msgs, { category: e.target.value }, 'Moved to ' + label(e.target.value)); } },
     h('option', { value: '' }, 'Move to…'), cats.map((c) => h('option', { value: c }, label(c))));
-  const every = view.sel.size === view.messages.length;
+  const every = view.sel.size > 0 && view.sel.size === view.messages.length;
   return h('div', { class: 'head selbar' },
     h('button', { class: 'btn small icon ghost', title: 'Cancel (Esc)', onclick: clearSel }, icon('x')),
     h('b', {}, view.sel.size + ' selected'),
-    h('button', { class: 'btn small ghost', onclick: () => { if (every) view.sel.clear(); else for (const m of view.messages) view.sel.add(m.id); drawList(); highlight(); } }, every ? 'None' : 'All'),
+    h('button', { class: 'btn small ghost', title: every ? 'Deselect all' : 'Select all', onclick: () => { view.selecting = true; if (every) view.sel.clear(); else for (const m of view.messages) view.sel.add(m.id); drawList(); highlight(); } }, every ? 'None' : 'All'),
     h('span', { class: 'grow' }),
     h('button', { class: 'btn small icon', title: allSeen ? 'Mark as unread' : 'Mark as read', onclick: () => bulk(msgs, { seen: !allSeen }, allSeen ? 'Marked as unread' : 'Marked as read') }, icon('unread')),
     h('button', { class: 'btn small icon', title: allStarred ? 'Remove star' : 'Star', onclick: () => bulk(msgs, { starred: !allStarred }, allStarred ? 'Star removed' : 'Starred') }, icon('starred')),
@@ -892,6 +1016,9 @@ async function openMessage(id) {
       h('button', { class: 'btn small', onclick: (e) => unsubscribe(m.id, false, e.currentTarget) }, 'Unsubscribe'),
       h('button', { class: 'btn small', onclick: (e) => unsubscribe(m.id, true, e.currentTarget) }, 'Unsubscribe and block')));
   }
+  if (m.category === 'spam' && r.html && /<a\s[^>]*href/i.test(r.html)) {
+    notes.push(h('div', { class: 'note' }, icon('spam'), h('span', { class: 'grow' }, 'Links in this message ask before they open, because it was sorted as spam.')));
+  }
   if (remote && !images) {
     notes.push(h('div', { class: 'note' }, icon('image'), h('span', { class: 'grow' }, 'Remote images are hidden, so the sender cannot see that you opened this.'),
       h('button', { class: 'btn small', onclick: () => { view.images = true; openMessage(id); } }, 'Show images')));
@@ -899,14 +1026,13 @@ async function openMessage(id) {
   let body;
   if (r.html) {
     const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer', title: 'Message' });
-    frame.srcdoc = frameDoc(r.html, r.inline || {}, images);
+    frame.srcdoc = frameDoc(m.category === 'spam' ? guardLinks(r.html) : r.html, r.inline || {}, images);
     body = h('div', { class: 'body' }, frame);
   } else {
     body = h('div', { class: 'body' }, h('pre', {}, r.text || ''));
   }
   const hd = r.headers || {};
-  const files = (r.attachments || []).length ? h('div', { class: 'files' }, r.attachments.map((a) =>
-    h('span', { class: 'file', onclick: () => download('messages/' + id + '/attachments/' + a.index, a.filename) }, icon('clip'), a.filename, h('span', { class: 'muted' }, fmtSize(a.size))))) : null;
+  const files = (r.attachments || []).length ? h('div', { class: 'files' }, r.attachments.map((a) => fileChip(id, a))) : null;
   put(readerEl, bar, h('div', { class: 'scroll' },
     h('h1', {}, m.subject || '(no subject)'),
     h('div', { class: 'sender' }, avatarEl(m.from, m.from_name || m.from),
@@ -1631,6 +1757,11 @@ async function adminSpam() {
       h('label', { class: 'field' }, h('span', {}, 'Reject at'), num('reject_above', 0.5), h('small', {}, '0 keeps everything')))),
     h('div', { class: 'section' }, h('h3', {}, 'DNS blocklists'), h('p', {}, 'Optional. Some lists refuse queries from public resolvers, so set your own DNS server in wren.toml if you use them.'),
       chipEditor(lists, 'zen.spamhaus.org')),
+    h('div', { class: 'section' }, h('h3', {}, 'Attachments'),
+      h('p', {}, 'wren looks inside zip and gzip files without unpacking them and marks zip bombs. With a VirusTotal API key it also looks up every attachment there. Only the SHA-256 hash is sent, never the file, so files nobody has uploaded before come back as unknown. A free key allows four lookups a minute; when the limit is reached wren lets the mail through unchecked.'),
+      h('label', { class: 'field' }, h('span', {}, 'VirusTotal API key'),
+        h('input', { type: 'password', autocomplete: 'off', placeholder: 'Leave empty to switch the lookup off', value: s.security.virustotal_key || '', oninput: (e) => { s.security.virustotal_key = e.target.value.trim(); } }),
+        h('small', {}, 'Free at virustotal.com, under your profile > API key.'))),
     save);
 }
 
@@ -1708,6 +1839,7 @@ async function live() {
 
 async function boot() {
   applyTheme();
+  if (location.hash.startsWith('#/go?')) return renderGo();
   if (!token) {
     try {
       const s = await api('GET', 'setup');

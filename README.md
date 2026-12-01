@@ -36,13 +36,15 @@ SMTP on port 25 takes incoming mail. Your own mail clients send through submissi
 
 ### Webmail
 
-Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments. Right-click a message, or press and hold it on a phone, for its actions. Ctrl- or Cmd-click and Shift-click select several messages, and every bulk action can be undone.
+Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments. Right-click a message, or press and hold it on a phone, for its actions. The select button next to Reload, Ctrl- or Cmd-click and Shift-click pick several messages, and every bulk action can be undone. Pictures, PDFs and text files show a preview when you hover over them or click them.
 
 wren has no IMAP. Mail clients such as Thunderbird can send through it, and reading happens in the web panel or over the API.
 
 ### Spam filter
 
 Each message gets a score from header checks, SPF, optional DNS blocklists and a Bayes filter. The Bayes filter learns from you: moving a message into Spam or out of it trains it. Every message shows its score and the reasons behind it.
+
+Attachments get checked too. wren reads the file list of zip and gzip files without unpacking them, so a zip bomb is caught before anyone opens it. With a VirusTotal API key (Server > Spam filter) it also looks every attachment up there by its SHA-256 hash; the file itself never leaves your server. Flagged files raise the spam score and ask once more before they download. In Spam, links open a warning page first that shows where they really lead.
 
 Mail that wren pulls from a linked Gmail, iCloud or other IMAP account goes through the same checks. Anything the provider already filed in its own spam folder lands in Spam as well, and the Bayes filter learns from it.
 
