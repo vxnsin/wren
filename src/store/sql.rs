@@ -121,14 +121,14 @@ impl Sql {
                     .await?
             }
         };
-        rows.iter().map(|r| Ok(serde_json::from_str(&r.try_get::<String, _>("meta")?)?)).collect()
+        rows.iter().map(|r| Ok(serde_json::from_str(&text(r, "meta")?)?)).collect()
     }
 
     pub async fn get(&self, id: &str) -> Res<Option<(Summary, Vec<u8>)>> {
         let row =
             sqlx::query(&self.q(&format!("SELECT meta, raw FROM {} WHERE id = ?", self.msg))).bind(id).fetch_optional(&self.pool).await?;
         match row {
-            Some(r) => Ok(Some((serde_json::from_str(&r.try_get::<String, _>("meta")?)?, r.try_get::<Vec<u8>, _>("raw")?))),
+            Some(r) => Ok(Some((serde_json::from_str(&text(r, "meta")?)?, r.try_get::<Vec<u8>, _>("raw")?))),
             None => Ok(None),
         }
     }
@@ -136,7 +136,7 @@ impl Sql {
     pub async fn summary(&self, id: &str) -> Res<Option<Summary>> {
         let row = sqlx::query(&self.q(&format!("SELECT meta FROM {} WHERE id = ?", self.msg))).bind(id).fetch_optional(&self.pool).await?;
         match row {
-            Some(r) => Ok(Some(serde_json::from_str(&r.try_get::<String, _>("meta")?)?)),
+            Some(r) => Ok(Some(serde_json::from_str(&text(r, "meta")?)?)),
             None => Ok(None),
         }
     }
@@ -184,7 +184,7 @@ impl Sql {
             .fetch_optional(&self.pool)
             .await?;
         match row {
-            Some(r) => Ok(Some(serde_json::from_str(&r.try_get::<String, _>("data")?)?)),
+            Some(r) => Ok(Some(serde_json::from_str(&text(r, "data")?)?)),
             None => Ok(None),
         }
     }
@@ -200,13 +200,13 @@ impl Sql {
 
     pub async fn users(&self) -> Res<Vec<UserRecord>> {
         let rows = sqlx::query(&format!("SELECT data FROM {} ORDER BY address", self.user)).fetch_all(&self.pool).await?;
-        rows.iter().map(|r| Ok(serde_json::from_str(&r.try_get::<String, _>("data")?)?)).collect()
+        rows.iter().map(|r| Ok(serde_json::from_str(&text(r, "data")?)?)).collect()
     }
 
     pub async fn kv_get(&self, key: &str) -> Res<Option<String>> {
         let row = sqlx::query(&self.q(&format!("SELECT v FROM {} WHERE k = ?", self.kv))).bind(key).fetch_optional(&self.pool).await?;
         Ok(match row {
-            Some(r) => Some(r.try_get::<String, _>("v")?),
+            Some(r) => Some(text(r, "v")?),
             None => None,
         })
     }

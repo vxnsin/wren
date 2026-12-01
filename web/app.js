@@ -1,0 +1,948 @@
+'use strict';
+
+const root = document.getElementById('app');
+const local = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* private mode */ } },
+};
+
+let token = local.get('wren.token');
+let me = null;
+let counts = {};
+const view = { category: 'inbox', q: '', messages: [], offset: 0, done: false, open: null, images: false, loading: false };
+
+// ---------- helpers ----------
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+const ICONS = {
+  inbox: 'M3 13h5l2 3h4l2-3h5|M5.5 5h13l2.5 8v6H3v-6z',
+  newsletters: 'M4 5h13v14H6a2 2 0 0 1-2-2z|M17 9h3v8a2 2 0 0 1-2 2|M8 9h5|M8 13h5|M8 16h3',
+  notifications: 'M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z|M10 21a2 2 0 0 0 4 0',
+  starred: 'M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3l-5.5 2.9 1-6.2L3 9.6l6.2-.9z',
+  sent: 'M21 3L10 14|M21 3l-7 18-4-7-7-4z',
+  spam: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z|M12 8v5|M12 16h.01',
+  trash: 'M4 7h16|M9 7V4h6v3|M6 7l1 13h10l1-13',
+  tag: 'M3 12V4h8l10 10-8 8z|M7.5 7.5h.01',
+  settings: 'M4 6h9|M17 6h3|M15 4v4|M4 12h3|M11 12h9|M9 10v4|M4 18h11|M19 18h1|M17 16v4',
+  users: 'M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2|M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z|M22 20v-2a4 4 0 0 0-3-3.9|M16 3.1a4 4 0 0 1 0 7.8',
+  globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M3 12h18|M12 3a14 14 0 0 1 0 18|M12 3a14 14 0 0 0 0 18',
+  relay: 'M16 3l4 4-4 4|M20 7H4|M8 21l-4-4 4-4|M4 17h16',
+  webhook: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7|M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
+  queue: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 7v5l3 2',
+  overview: 'M4 20V10|M10 20V4|M16 20v-7|M22 20H2',
+  compose: 'M4 20h4L19 9l-4-4L4 16z|M14 6l4 4',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z|M21 21l-5-5',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4|M16 17l5-5-5-5|M21 12H9',
+  reply: 'M9 17l-5-5 5-5|M4 12h11a5 5 0 0 1 5 5v2',
+  forward: 'M15 17l5-5-5-5|M20 12H9a5 5 0 0 0-5 5v2',
+  clip: 'M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7',
+  download: 'M12 3v12|M7 10l5 5 5-5|M4 21h16',
+  image: 'M4 4h16v16H4z|M4 16l5-5 5 5|M14 14l2-2 4 4|M15 8h.01',
+  check: 'M5 12l5 5 9-10',
+  x: 'M6 6l12 12|M18 6L6 18',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.7L20 8|M20 3v5h-5',
+  menu: 'M4 6h16|M4 12h16|M4 18h16',
+  back: 'M15 18l-6-6 6-6',
+  copy: 'M8 8h12v12H8z|M4 16V4h12',
+  mail: 'M3 5h18v14H3z|M3 6l9 7 9-7',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  unsub: 'M3 5h18v7|M3 6l9 7 9-7|M3 5v14h10|M17 17l4 4|M21 17l-4 4',
+  block: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M5.6 5.6l12.8 12.8',
+  key: 'M7 15a4 4 0 1 1 3.9-5H21v3h-2v3h-3v-3h-5.1A4 4 0 0 1 7 15z',
+  unread: 'M3 5h18v14H3z|M3 6l9 7 9-7|M19 3h.01',
+  plus: 'M12 5v14|M5 12h14',
+};
+
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of (ICONS[name] || ICONS.tag).split('|')) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function toast(msg, bad) {
+  const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg);
+  document.getElementById('toasts').append(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3200);
+}
+
+async function api(method, path, body) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch('/api/' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401 && token && path !== 'login') {
+    signOut();
+    throw new Error('Your session ended, please log in again');
+  }
+  const json = (r.headers.get('content-type') || '').includes('json');
+  const data = json ? await r.json() : await r.blob();
+  if (!r.ok) throw new Error((json && data.error) || r.statusText);
+  return data;
+}
+
+async function download(path, name) {
+  try {
+    const blob = await api('GET', path);
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { toast(e.message, true); }
+}
+
+function busy(btn, fn) {
+  return async (ev) => {
+    ev && ev.preventDefault && ev.preventDefault();
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+  };
+}
+
+const fmtSize = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+function fmtTime(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+const fmtFull = (ts) => new Date(ts * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const initials = (s) => (s || '?').replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+const label = (c) => ({ inbox: 'Inbox', newsletters: 'Newsletters', notifications: 'Notifications', starred: 'Starred', sent: 'Sent', spam: 'Spam', trash: 'Trash' })[c] || c;
+const iconFor = (c) => ICONS[c] ? c : 'tag';
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function copyBox(text) {
+  return h('div', { class: 'copybox' }, h('code', { class: 'mono' }, text),
+    h('button', { class: 'btn small icon ghost', title: 'Copy', onclick: () => navigator.clipboard.writeText(text).then(() => toast('Copied')) }, icon('copy')));
+}
+
+function applyTheme() {
+  const t = local.get('wren.theme');
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+
+function signOut() {
+  if (token) fetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(() => {});
+  token = null;
+  me = null;
+  local.set('wren.token', null);
+  location.hash = '';
+  boot();
+}
+
+// ---------- auth screens ----------
+
+function authFrame(...content) {
+  root.className = '';
+  root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/wordmark.svg', alt: 'wren', width: 220 })), ...content)));
+}
+
+function renderLogin() {
+  const err = h('div', { class: 'error hide' });
+  const address = h('input', { type: 'email', autocomplete: 'username', required: true, placeholder: 'you@example.com' });
+  const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const btn = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;height:42px' }, 'Log in');
+  const form = h('form', {},
+    h('h1', {}, 'Welcome back'), h('p', { class: 'lead' }, 'Log in with your mail address.'), err,
+    h('label', { class: 'field' }, h('span', {}, 'Address'), address),
+    h('label', { class: 'field' }, h('span', {}, 'Password'), password), btn);
+  form.addEventListener('submit', busy(btn, async () => {
+    err.classList.add('hide');
+    try {
+      const r = await api('POST', 'login', { address: address.value, password: password.value });
+      token = r.token;
+      local.set('wren.token', token);
+      boot();
+    } catch (e) { err.textContent = e.message; err.classList.remove('hide'); }
+  }));
+  authFrame(form);
+  address.focus();
+}
+
+function renderSetup(info) {
+  const data = { code: '', address: '', name: '', password: '', hostname: info.hostname && info.hostname !== 'localhost' ? info.hostname : '', domains: (info.domains || []).join(', ') };
+  let step = 0;
+  const draw = () => {
+    const err = h('div', { class: 'error hide' });
+    const fail = (m) => { err.textContent = m; err.classList.remove('hide'); };
+    const steps = h('div', { class: 'steps' }, [0, 1, 2, 3].map((i) => h('i', { class: i <= step ? 'on' : '' })));
+    let body;
+    if (step === 0) {
+      const code = h('input', { class: 'code-input', maxlength: 6, value: data.code, autocomplete: 'off', spellcheck: 'false' });
+      const next = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%' }, 'Continue');
+      body = h('form', { onsubmit: (e) => { e.preventDefault(); if (code.value.trim().length < 6) return fail('The code has six characters.'); data.code = code.value.trim(); step = 1; draw(); } },
+        h('h1', {}, 'Set up wren'), h('p', { class: 'lead' }, 'wren printed a setup code when it started. Find it in the server log, for example with ', h('code', { class: 'mono' }, 'docker logs wren'), '.'),
+        err, h('label', { class: 'field' }, h('span', {}, 'Setup code'), code), next);
+      setTimeout(() => code.focus());
+    } else if (step === 1) {
+      const address = h('input', { type: 'email', value: data.address, placeholder: 'you@example.com', required: true, autocomplete: 'username' });
+      const name = h('input', { value: data.name, placeholder: 'Your name', autocomplete: 'name' });
+      const pw = h('input', { type: 'password', value: data.password, required: true, autocomplete: 'new-password', minlength: 8 });
+      const pw2 = h('input', { type: 'password', value: data.password, required: true, autocomplete: 'new-password' });
+      body = h('form', { onsubmit: (e) => {
+        e.preventDefault();
+        if (pw.value.length < 8) return fail('Use at least 8 characters for the password.');
+        if (pw.value !== pw2.value) return fail('The passwords differ.');
+        Object.assign(data, { address: address.value.trim().toLowerCase(), name: name.value.trim(), password: pw.value });
+        const domain = data.address.split('@')[1] || '';
+        if (!data.hostname) data.hostname = 'mail.' + domain;
+        step = 2; draw();
+      } },
+        h('h1', {}, 'Your account'), h('p', { class: 'lead' }, 'This becomes the admin account and your first mailbox. The domain of this address is added to wren.'),
+        err, h('label', { class: 'field' }, h('span', {}, 'Mail address'), address), h('label', { class: 'field' }, h('span', {}, 'Name'), name),
+        h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Password'), pw), h('label', { class: 'field' }, h('span', {}, 'Repeat'), pw2)),
+        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => { step = 0; draw(); } }, 'Back'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'submit' }, 'Continue')));
+      setTimeout(() => address.focus());
+    } else if (step === 2) {
+      const hostname = h('input', { value: data.hostname, required: true, placeholder: 'mail.example.com' });
+      const domains = h('input', { value: data.domains, placeholder: 'example.org, example.net' });
+      const finish = h('button', { class: 'btn primary', type: 'submit' }, 'Finish setup');
+      const form = h('form', {},
+        h('h1', {}, 'Your server'), h('p', { class: 'lead' }, 'The host name other servers use to reach wren, and any further domains it should receive mail for.'),
+        err, h('label', { class: 'field' }, h('span', {}, 'Host name'), hostname, h('small', {}, 'Point an A record of this name to the server. The next step shows how.')),
+        h('label', { class: 'field' }, h('span', {}, 'More domains (optional)'), domains, h('small', {}, (data.address.split('@')[1] || 'Your domain') + ' is added for you.')),
+        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => { step = 1; draw(); } }, 'Back'), h('span', { class: 'grow' }), finish));
+      form.addEventListener('submit', busy(finish, async () => {
+        data.hostname = hostname.value.trim();
+        data.domains = domains.value;
+        try {
+          const r = await api('POST', 'setup', { code: data.code, address: data.address, name: data.name, password: data.password, hostname: data.hostname,
+            domains: data.domains.split(/[,\s]+/).filter(Boolean) });
+          token = r.token;
+          local.set('wren.token', token);
+          step = 3; draw();
+        } catch (e) { fail(e.message); if (/code/i.test(e.message)) { step = 0; setTimeout(() => fail(e.message)); } }
+      }));
+      body = form;
+    } else {
+      const box = h('div', {}, h('p', { class: 'muted' }, 'Checking DNS…'));
+      body = h('div', {}, h('h1', {}, 'Connect your domain'),
+        h('p', { class: 'lead' }, 'Set these records at your DNS provider. They can take a while to show up; this page checks them live.'),
+        box, h('div', { class: 'row', style: 'margin-top:16px' },
+          h('button', { class: 'btn', onclick: () => dnsInto(box) }, icon('refresh'), 'Check again'), h('span', { class: 'grow' }),
+          h('button', { class: 'btn primary', onclick: () => { location.hash = '#/mail/inbox'; boot(); } }, 'Open wren')));
+      dnsInto(box, true);
+    }
+    root.className = '';
+    root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card', style: step === 3 ? 'width:min(720px,100%)' : '' },
+      h('div', { class: 'brand' }, h('img', { src: '/wordmark.svg', alt: 'wren', width: 200 })), steps, body)));
+  };
+  draw();
+}
+
+// ---------- DNS records ----------
+
+async function dnsInto(box, compact) {
+  box.replaceChildren(h('p', { class: 'muted' }, 'Checking DNS…'));
+  try {
+    const r = await api('GET', 'admin/dns');
+    if (!r.domains.length) { box.replaceChildren(h('p', { class: 'muted' }, 'Add a domain first.')); return; }
+    box.replaceChildren(...r.domains.map((d) => h('div', { class: compact ? '' : 'section' },
+      h('h3', {}, d.domain, ' ', h('span', { class: 'badge ' + (d.records.every((x) => x.ok) ? 'good' : 'warn') }, d.records.filter((x) => x.ok).length + ' of ' + d.records.length + ' set')),
+      d.records.map((rec) => h('div', { class: 'rec' },
+        h('span', { class: 'st ' + (rec.ok ? 'ok' : 'no'), title: rec.ok ? 'found' : 'missing' }, icon(rec.ok ? 'check' : 'x')),
+        h('b', { class: 'mono' }, rec.type),
+        h('div', { style: 'min-width:0;display:grid;gap:6px' },
+          h('div', { class: 'row' }, h('span', { class: 'mono' }, rec.name), h('span', { class: 'muted', style: 'font-size:12.5px' }, rec.why)),
+          copyBox(rec.value),
+          rec.found && (Array.isArray(rec.found) ? rec.found.length : true) ? h('small', { class: 'muted' }, 'Found: ', Array.isArray(rec.found) ? rec.found.join(', ') : rec.found) : null))))));
+  } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+}
+
+// ---------- shell ----------
+
+let shell, nav, main, searchInput;
+
+function navLink(href, ic, text, count) {
+  const n = count && count.unread ? h('span', { class: 'n unread' }, count.unread) : count && count.total ? h('span', { class: 'n' }, count.total) : null;
+  return h('a', { href, 'data-href': href }, icon(ic), h('span', {}, text), n);
+}
+
+function drawNav() {
+  const cats = (me.categories || []).slice();
+  const order = ['inbox', 'starred', 'newsletters', 'notifications', 'sent', 'spam', 'trash'];
+  const builtin = order.filter((c) => c === 'starred' || cats.includes(c));
+  const custom = cats.filter((c) => !order.includes(c));
+  const countFor = (c) => ['spam', 'trash', 'sent', 'starred'].includes(c) ? { total: counts[c] && counts[c].total } : { unread: counts[c] && counts[c].unread };
+  const links = [
+    h('h6', {}, 'Mail'),
+    builtin.map((c) => navLink('#/mail/' + c, iconFor(c), label(c), countFor(c))),
+    custom.length ? h('h6', {}, 'Categories') : null,
+    custom.map((c) => navLink('#/mail/' + encodeURIComponent(c), 'tag', c, counts[c])),
+    h('h6', {}, 'Tools'),
+    navLink('#/newsletters', 'unsub', 'Unsubscribe'),
+    navLink('#/settings', 'settings', 'Settings'),
+  ];
+  if (me.user.admin) {
+    links.push(h('h6', {}, 'Server'),
+      navLink('#/admin/overview', 'overview', 'Overview'), navLink('#/admin/users', 'users', 'Accounts'),
+      navLink('#/admin/domains', 'globe', 'Domains & DNS'), navLink('#/admin/delivery', 'relay', 'Delivery'),
+      navLink('#/admin/spam', 'spam', 'Spam filter'), navLink('#/admin/webhooks', 'webhook', 'Webhooks'),
+      navLink('#/admin/queue', 'queue', 'Queue'));
+  }
+  nav.replaceChildren(...links.flat().filter(Boolean));
+  markNav();
+}
+
+function markNav() {
+  const cur = location.hash.split('/').slice(0, 3).join('/');
+  for (const a of nav.querySelectorAll('a')) a.classList.toggle('on', a.dataset.href === cur || (cur.startsWith('#/admin') && a.dataset.href === cur));
+}
+
+async function refreshCounts() {
+  if (!me || !me.user.address) return;
+  try { counts = await api('GET', 'mailbox/counts'); drawNav(); } catch { /* keep old counts */ }
+}
+
+function renderShell() {
+  root.className = '';
+  nav = h('nav', { class: 'nav' });
+  main = h('div', { class: 'content' });
+  searchInput = h('input', { type: 'search', placeholder: 'Search mail', 'aria-label': 'Search mail' });
+  searchInput.addEventListener('input', debounce(() => { view.q = searchInput.value.trim(); if (!location.hash.startsWith('#/mail')) location.hash = '#/mail/' + view.category; else loadList(true); }, 250));
+  const u = me.user;
+  shell = h('div', { class: 'shell' },
+    h('aside', { class: 'side' },
+      h('div', { class: 'logo' }, h('a', { href: '#/mail/inbox' }, h('img', { src: '/logo.svg', alt: 'wren' })),
+        h('button', { class: 'btn small icon ghost', title: 'Toggle theme', onclick: () => {
+          const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          local.set('wren.theme', cur === 'dark' ? 'light' : 'dark'); applyTheme();
+        } }, icon('moon'))),
+      u.address ? h('button', { class: 'btn primary compose', onclick: () => compose() }, icon('compose'), 'New message') : null,
+      nav,
+      h('div', { class: 'me' }, h('div', { class: 'avatar' }, initials(u.name || u.address)),
+        h('div', { class: 'who' }, h('b', {}, u.name || (u.address || 'API').split('@')[0]), h('span', {}, u.address || 'token')),
+        h('button', { class: 'btn small icon ghost', title: 'Log out', onclick: signOut }, icon('logout')))),
+    h('div', { class: 'main' },
+      h('div', { class: 'top' },
+        h('button', { class: 'btn icon ghost menu', onclick: () => shell.classList.toggle('drawer') }, icon('menu')),
+        h('div', { class: 'search' }, icon('search'), searchInput)),
+      main));
+  shell.addEventListener('click', (e) => { if (e.target.closest('.nav a')) shell.classList.remove('drawer'); });
+  root.replaceChildren(shell);
+  drawNav();
+  refreshCounts();
+}
+
+function route() {
+  if (!me) return;
+  const parts = (location.hash.slice(1) || '/mail/inbox').split('/').filter(Boolean).map(decodeURIComponent);
+  markNav();
+  if (parts[0] === 'mail') return showMail(parts[1] || 'inbox', parts[2]);
+  if (parts[0] === 'newsletters') return pageNewsletters();
+  if (parts[0] === 'settings') return pageSettings();
+  if (parts[0] === 'admin' && me.user.admin) return pageAdmin(parts[1] || 'overview');
+  location.hash = '#/mail/inbox';
+}
+
+// ---------- mail ----------
+
+let listEl, readerEl, mailEl;
+
+function showMail(category, id) {
+  if (!me.user.address) { location.hash = '#/admin/overview'; return; }
+  const fresh = !mailEl || !main.contains(mailEl) || view.category !== category;
+  if (fresh) {
+    view.category = category;
+    listEl = h('section', { class: 'list' });
+    readerEl = h('section', { class: 'reader' });
+    mailEl = h('div', { class: 'mail' }, listEl, readerEl);
+    main.replaceChildren(mailEl);
+    loadList(true);
+  }
+  if (id) openMessage(id); else { view.open = null; mailEl.classList.remove('reading'); readerEmpty(); highlight(); }
+}
+
+function readerEmpty() {
+  readerEl.replaceChildren(h('div', { class: 'empty', style: 'height:100%' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, 'Pick a message to read it.')));
+}
+
+async function loadList(reset) {
+  if (view.loading && !reset) return;
+  if (reset) { view.offset = 0; view.done = false; view.messages = []; }
+  view.loading = true;
+  const params = new URLSearchParams({ category: view.category, limit: 50, offset: view.offset });
+  if (view.q) params.set('q', view.q);
+  try {
+    const r = await api('GET', 'mailbox?' + params);
+    view.messages = reset ? r.messages : view.messages.concat(r.messages);
+    view.offset += r.messages.length;
+    view.done = r.messages.length < 50;
+    drawList();
+  } catch (e) { toast(e.message, true); } finally { view.loading = false; }
+}
+
+function drawList() {
+  const c = view.category;
+  const head = h('div', { class: 'head' }, h('h2', {}, view.q ? 'Search' : label(c)), h('span', { class: 'grow' }),
+    (c === 'trash' || c === 'spam') && view.messages.length ? h('button', { class: 'btn small danger', onclick: emptyFolder }, 'Empty') : null,
+    h('button', { class: 'btn small icon ghost', title: 'Refresh', onclick: () => { loadList(true); refreshCounts(); } }, icon('refresh')));
+  const items = view.messages.map((m) => {
+    const star = h('span', { class: 'star' + (m.starred ? ' on' : '') }, m.starred ? icon('starred') : null);
+    return h('div', { class: 'item' + (m.seen ? '' : ' unread') + (view.open === m.id ? ' on' : ''), 'data-id': m.id, onclick: () => { location.hash = '#/mail/' + encodeURIComponent(c) + '/' + m.id; } },
+      h('span', { class: 'dot' }),
+      h('span', { class: 'from' }, c === 'sent' ? 'To: ' + (m.to || '') : (m.from_name || m.from || '(unknown sender)')),
+      h('span', { class: 'time' }, h('span', { class: 'flags' }, star, m.attachments ? icon('clip') : null), ' ', fmtTime(m.received)),
+      h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, m.spam_score.toFixed(1)) : null),
+      h('span', { class: 'prev' }, m.preview));
+  });
+  const empty = !items.length ? h('div', { class: 'empty' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, view.q ? 'Nothing matches your search.' : 'Nothing here.')) : null;
+  const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
+  listEl.replaceChildren(head, ...items, empty, more);
+}
+
+function highlight() {
+  for (const el of listEl.querySelectorAll('.item')) el.classList.toggle('on', el.dataset.id === view.open);
+}
+
+async function emptyFolder() {
+  if (!confirm('Delete every message in ' + label(view.category) + ' for good?')) return;
+  for (const m of view.messages) await api('DELETE', 'messages/' + m.id + '?permanent=1').catch(() => {});
+  loadList(true); refreshCounts();
+}
+
+function frameDoc(html, inline, images) {
+  const withCid = html.replace(/cid:([^"'\s)>]+)/gi, (m, id) => inline[id] || inline[decodeURIComponent(id)] || m);
+  const csp = images
+    ? "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data: https:"
+    : "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '">' +
+    '<base target="_blank"><style>html{color-scheme:light}body{font:14px/1.55 system-ui,sans-serif;color:#1c1917;margin:18px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>' +
+    withCid + '</body></html>';
+}
+
+async function openMessage(id) {
+  view.open = id;
+  highlight();
+  mailEl.classList.add('reading');
+  readerEl.replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
+  let r;
+  try { r = await api('GET', 'messages/' + id); } catch (e) { readerEl.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+  if (view.open !== id) return;
+  const m = r.message;
+  const listed = view.messages.find((x) => x.id === id);
+  if (listed && !listed.seen) { listed.seen = true; drawList(); highlight(); refreshCounts(); }
+  const images = view.images || (me.prefs && me.prefs.load_images);
+  const remote = r.html && /<img[^>]+src\s*=\s*["']?https?:/i.test(r.html);
+  const cats = me.categories || [];
+  const move = h('select', { class: 'btn small', style: 'width:auto', title: 'Move to', onchange: async (e) => { await patch(m, { category: e.target.value }); } },
+    cats.map((c) => h('option', { value: c, selected: c === m.category }, label(c))));
+  const bar = h('div', { class: 'bar' },
+    h('button', { class: 'btn small icon ghost back', onclick: () => { location.hash = '#/mail/' + encodeURIComponent(view.category); } }, icon('back')),
+    h('button', { class: 'btn small', onclick: () => reply(r, false) }, icon('reply'), 'Reply'),
+    h('button', { class: 'btn small', onclick: () => reply(r, true) }, icon('forward'), 'Forward'),
+    h('button', { class: 'btn small icon' + (m.starred ? ' star on' : ''), title: m.starred ? 'Unstar' : 'Star', onclick: () => patch(m, { starred: !m.starred }) }, icon('starred')),
+    h('button', { class: 'btn small icon', title: 'Mark as unread', onclick: () => patch(m, { seen: false }).then(() => { location.hash = '#/mail/' + encodeURIComponent(view.category); }) }, icon('unread')),
+    m.category === 'spam'
+      ? h('button', { class: 'btn small', onclick: () => patch(m, { category: 'inbox' }) }, icon('check'), 'Not spam')
+      : h('button', { class: 'btn small', onclick: () => patch(m, { category: 'spam' }) }, icon('spam'), 'Spam'),
+    move, h('span', { class: 'grow' }),
+    h('button', { class: 'btn small icon', title: 'Download .eml', onclick: () => download('messages/' + id + '/raw', id + '.eml') }, icon('download')),
+    h('button', { class: 'btn small icon danger', title: m.category === 'trash' ? 'Delete for good' : 'Move to trash', onclick: async () => {
+      if (m.category === 'trash' && !confirm('Delete this message for good?')) return;
+      await api('DELETE', 'messages/' + id); toast(m.category === 'trash' ? 'Deleted' : 'Moved to trash');
+      location.hash = '#/mail/' + encodeURIComponent(view.category); loadList(true); refreshCounts();
+    } }, icon('trash')));
+
+  const notes = [];
+  if (m.category === 'spam' || m.spam_score >= 3) {
+    notes.push(h('div', { class: 'note warn' }, icon('spam'), h('div', { class: 'grow' }, h('b', {}, 'Spam score ' + m.spam_score.toFixed(1)),
+      m.spam_reasons && m.spam_reasons.length ? h('ul', {}, m.spam_reasons.map((x) => h('li', {}, x))) : null)));
+  }
+  if (m.list_unsubscribe && m.category !== 'sent') {
+    notes.push(h('div', { class: 'note accent' }, icon('newsletters'), h('span', { class: 'grow' }, 'Mailing list from ', h('b', {}, m.from)),
+      h('button', { class: 'btn small', onclick: (e) => unsubscribe(m.id, false, e.currentTarget) }, 'Unsubscribe'),
+      h('button', { class: 'btn small', onclick: (e) => unsubscribe(m.id, true, e.currentTarget) }, 'Unsubscribe and block')));
+  }
+  if (remote && !images) {
+    notes.push(h('div', { class: 'note' }, icon('image'), h('span', { class: 'grow' }, 'Remote images are hidden, so the sender cannot see that you opened this.'),
+      h('button', { class: 'btn small', onclick: () => { view.images = true; openMessage(id); } }, 'Show images')));
+  }
+  let body;
+  if (r.html) {
+    const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer', title: 'Message' });
+    frame.srcdoc = frameDoc(r.html, r.inline || {}, images);
+    body = h('div', { class: 'body' }, frame);
+  } else {
+    body = h('div', { class: 'body' }, h('pre', {}, r.text || ''));
+  }
+  const hd = r.headers || {};
+  const files = (r.attachments || []).length ? h('div', { class: 'files' }, r.attachments.map((a) =>
+    h('span', { class: 'file', onclick: () => download('messages/' + id + '/attachments/' + a.index, a.filename) }, icon('clip'), a.filename, h('span', { class: 'muted' }, fmtSize(a.size))))) : null;
+  readerEl.replaceChildren(bar, h('div', { class: 'scroll' },
+    h('h1', {}, m.subject || '(no subject)'),
+    h('div', { class: 'sender' }, h('div', { class: 'avatar' }, initials(m.from_name || m.from)),
+      h('div', { class: 'meta' }, h('div', {}, h('b', {}, m.from_name || m.from), ' ', m.from_name ? h('span', { class: 'muted' }, '<' + m.from + '>') : null),
+        h('div', { class: 'muted' }, 'To ', hd.to || m.to || m.mailbox, hd.cc ? ', cc ' + hd.cc : '')),
+      h('span', { class: 'muted', style: 'font-size:12.5px;white-space:nowrap' }, fmtFull(m.received))),
+    notes, files, body));
+}
+
+async function patch(m, change) {
+  try {
+    const updated = await api('PATCH', 'messages/' + m.id, change);
+    Object.assign(m, updated);
+    if (change.category && change.category !== view.category) {
+      toast('Moved to ' + label(change.category));
+      location.hash = '#/mail/' + encodeURIComponent(view.category);
+      loadList(true);
+    } else {
+      const i = view.messages.findIndex((x) => x.id === m.id);
+      if (i >= 0) view.messages[i] = updated;
+      drawList();
+      if (change.starred !== undefined) openMessage(m.id);
+    }
+    refreshCounts();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function unsubscribe(messageId, block, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('POST', 'newsletters/unsubscribe', { message_id: messageId, block });
+    if (r.method === 'link' && r.url) { window.open(r.url, '_blank', 'noopener,noreferrer'); toast('The sender wants you to confirm on their page'); }
+    else toast(r.method === 'one-click' ? 'Unsubscribed' : 'Unsubscribe mail sent');
+    if (block) toast('Sender blocked, their mail now goes to Trash');
+    me = await api('GET', 'me');
+    return r;
+  } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; }
+}
+
+// ---------- compose ----------
+
+function reply(r, forward) {
+  const m = r.message, hd = r.headers || {};
+  const quoted = (r.text || '').split('\n').map((l) => '> ' + l).join('\n');
+  const when = fmtFull(m.received);
+  if (forward) {
+    compose({ subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
+      text: '\n\n---------- Forwarded message ----------\nFrom: ' + (hd.from || m.from) + '\nDate: ' + when + '\nSubject: ' + m.subject + '\nTo: ' + (hd.to || '') + '\n\n' + (r.text || '') });
+  } else {
+    compose({ to: hd.reply_to || hd.from || m.from, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
+      text: '\n\nOn ' + when + ', ' + (m.from_name || m.from) + ' wrote:\n' + quoted, in_reply_to: hd.message_id });
+  }
+}
+
+function compose(pre) {
+  pre = pre || {};
+  const files = [];
+  const to = h('input', { value: pre.to || '', placeholder: 'anna@example.org, ben@example.net' });
+  const cc = h('input', { value: '' });
+  const bcc = h('input', { value: '' });
+  const ccLine = h('label', { class: 'line hide' }, h('span', {}, 'Cc'), cc);
+  const bccLine = h('label', { class: 'line hide' }, h('span', {}, 'Bcc'), bcc);
+  const subject = h('input', { value: pre.subject || '' });
+  const sig = me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
+  const text = h('textarea', {}, (pre.text !== undefined ? sig + pre.text : sig));
+  const chips = h('div', { class: 'chips' });
+  const picker = h('input', { type: 'file', multiple: true, class: 'hide' });
+  const drawChips = () => chips.replaceChildren(...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
+    h('button', { type: 'button', title: 'Remove', onclick: () => { files.splice(i, 1); drawChips(); } }, icon('x')))));
+  picker.addEventListener('change', () => {
+    for (const f of picker.files) {
+      const reader = new FileReader();
+      reader.onload = () => { files.push({ filename: f.name, content_type: f.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '', size: f.size }); drawChips(); };
+      reader.readAsDataURL(f);
+    }
+    picker.value = '';
+  });
+  const send = h('button', { class: 'btn primary' }, icon('sent'), 'Send');
+  const close = () => overlay.remove();
+  const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay && confirm('Discard this message?')) close(); } },
+    h('div', { class: 'sheet', role: 'dialog', 'aria-label': 'New message' },
+      h('header', {}, h('b', {}, pre.subject ? pre.subject : 'New message'), h('button', { class: 'btn small icon ghost', title: 'Close', onclick: close }, icon('x'))),
+      h('div', { class: 'form' },
+        h('div', { class: 'line' }, h('span', {}, 'From'), h('span', { class: 'muted', style: 'color:var(--text)' }, (me.user.name ? me.user.name + ' ' : '') + '<' + me.user.address + '>')),
+        h('label', { class: 'line' }, h('span', {}, 'To'), h('div', { class: 'row' }, h('div', { class: 'grow' }, to),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); } }, 'Cc/Bcc'))),
+        ccLine, bccLine,
+        h('label', { class: 'line' }, h('span', {}, 'Subject'), subject),
+        text, chips, picker),
+      h('footer', {}, send, h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, icon('clip'), 'Attach'),
+        h('span', { class: 'grow' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Ctrl+Enter sends'))));
+  const doSend = busy(send, async () => {
+    const split = (v) => v.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+    const body = { to: split(to.value), cc: split(cc.value), bcc: split(bcc.value), subject: subject.value, text: text.value,
+      attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })) };
+    if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
+    if (!body.to.length && !body.cc.length && !body.bcc.length) throw new Error('Add a recipient');
+    await api('POST', 'send', body);
+    toast('Sent');
+    close();
+    if (view.category === 'sent') loadList(true);
+    refreshCounts();
+  });
+  send.addEventListener('click', doSend);
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doSend(e);
+    if (e.key === 'Escape') close();
+  });
+  document.body.append(overlay);
+  (pre.to ? text : to).focus();
+  if (pre.to) text.setSelectionRange(0, 0);
+}
+
+// ---------- pages ----------
+
+function page(title, lead, ...content) {
+  if (mailEl) mailEl = null;
+  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null, ...content));
+  main.scrollTop = 0;
+}
+
+async function pageNewsletters() {
+  page('Unsubscribe', 'Every mailing list that writes to you, by sender. Unsubscribing uses the one-click method when the sender offers it.', h('p', { class: 'muted' }, 'Loading…'));
+  let r;
+  try { r = await api('GET', 'newsletters'); } catch (e) { toast(e.message, true); return; }
+  const blocked = new Set((me.prefs.blocked || []).map((x) => x.toLowerCase()));
+  const toggleBlock = async (sender, on) => {
+    const p = Object.assign({}, me.prefs);
+    p.blocked = on ? [...(p.blocked || []), sender] : (p.blocked || []).filter((b) => b.toLowerCase() !== sender);
+    const res = await api('PUT', 'me/prefs', p);
+    me.prefs = res.prefs;
+    toast(on ? 'Blocked, their mail goes to Trash' : 'Unblocked');
+    pageNewsletters();
+  };
+  const rows = r.senders.map((s) => h('tr', {},
+    h('td', {}, h('div', {}, h('b', {}, s.name || s.sender)), h('div', { class: 'muted', style: 'font-size:12.5px' }, s.sender)),
+    h('td', {}, h('div', { style: 'max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, s.last_subject), h('div', { class: 'muted', style: 'font-size:12px' }, fmtTime(s.last_received))),
+    h('td', {}, h('span', { class: 'badge' }, s.count)),
+    h('td', {}, s.unsubscribed ? h('span', { class: 'badge good' }, 'unsubscribed') : s.one_click ? h('span', { class: 'badge accent' }, 'one-click') : null,
+      ' ', blocked.has(s.sender) || s.blocked ? h('span', { class: 'badge warn' }, 'blocked') : null),
+    h('td', { class: 'actions' },
+      s.can_unsubscribe && !s.unsubscribed ? h('button', { class: 'btn small', onclick: async (e) => { if (await unsubscribe(s.message_id, false, e.currentTarget)) pageNewsletters(); } }, 'Unsubscribe') : null, ' ',
+      blocked.has(s.sender) || s.blocked
+        ? h('button', { class: 'btn small', onclick: () => toggleBlock(s.sender, false) }, 'Unblock')
+        : h('button', { class: 'btn small danger', onclick: () => toggleBlock(s.sender, true) }, icon('block'), 'Block'))));
+  page('Unsubscribe', 'Every mailing list that writes to you, by sender. Unsubscribing uses the one-click method when the sender offers it.',
+    r.senders.length
+      ? h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Sender'), h('th', {}, 'Latest'), h('th', {}, 'Mails'), h('th', {}, ''), h('th', {}, ''))), h('tbody', {}, rows)))
+      : h('div', { class: 'section empty' }, h('img', { src: '/favicon.svg', alt: '' }), 'No mailing lists yet.'));
+}
+
+function chipEditor(list, placeholder, onChange) {
+  const box = h('div', {});
+  const input = h('input', { placeholder });
+  const draw = () => box.replaceChildren(
+    h('div', { class: 'chips', style: 'margin-bottom:10px' }, list.map((v, i) => h('span', { class: 'chip' }, v, h('button', { type: 'button', title: 'Remove', onclick: () => { list.splice(i, 1); draw(); onChange && onChange(); } }, icon('x'))))),
+    h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v && !list.includes(v)) { list.push(v); input.value = ''; draw(); onChange && onChange(); } } },
+      h('div', { class: 'grow' }, input), h('button', { class: 'btn', type: 'submit' }, icon('plus'), 'Add')));
+  draw();
+  return box;
+}
+
+async function pageSettings() {
+  const p = JSON.parse(JSON.stringify(me.prefs || {}));
+  p.categories = p.categories || []; p.rules = p.rules || []; p.blocked = p.blocked || [];
+  const savePrefs = async () => { const r = await api('PUT', 'me/prefs', p); me.prefs = r.prefs; me.categories = r.categories; drawNav(); toast('Saved'); };
+
+  const name = h('input', { value: me.user.name || '' });
+  const saveName = h('button', { class: 'btn' }, 'Save');
+  saveName.addEventListener('click', busy(saveName, async () => { const u = await api('PUT', 'me', { name: name.value }); me.user.name = u.name; renderShellKeep(); toast('Saved'); }));
+
+  const cur = h('input', { type: 'password', autocomplete: 'current-password' });
+  const neu = h('input', { type: 'password', autocomplete: 'new-password' });
+  const savePw = h('button', { class: 'btn' }, 'Change password');
+  savePw.addEventListener('click', busy(savePw, async () => {
+    const r = await api('POST', 'me/password', { current: cur.value, new: neu.value });
+    token = r.token; local.set('wren.token', token); cur.value = ''; neu.value = ''; toast('Password changed, other sessions were logged out');
+  }));
+
+  const theme = local.get('wren.theme') || 'system';
+  const seg = h('div', { class: 'segmented' }, ['system', 'light', 'dark'].map((t) => h('button', { class: t === theme ? 'on' : '', onclick: () => { local.set('wren.theme', t === 'system' ? null : t); applyTheme(); pageSettings(); } }, t[0].toUpperCase() + t.slice(1))));
+
+  const images = h('input', { type: 'checkbox', checked: p.load_images, onchange: (e) => { p.load_images = e.target.checked; } });
+  const signature = h('textarea', { rows: 4 }, p.signature || '');
+  signature.addEventListener('input', () => { p.signature = signature.value; });
+  const saveReading = h('button', { class: 'btn' }, 'Save');
+  saveReading.addEventListener('click', busy(saveReading, savePrefs));
+
+  const allCats = () => ['inbox', 'newsletters', 'notifications', 'spam', 'sent', 'trash', ...p.categories];
+  const rulesBox = h('div', {});
+  const drawRules = () => rulesBox.replaceChildren(
+    ...p.rules.map((r, i) => h('div', { class: 'row', style: 'margin-bottom:8px' },
+      h('select', { style: 'width:120px', onchange: (e) => { r.field = e.target.value; } }, ['from', 'to', 'subject'].map((f) => h('option', { value: f, selected: r.field === f }, f))),
+      h('span', { class: 'muted' }, 'contains'),
+      h('div', { class: 'grow' }, h('input', { value: r.contains, oninput: (e) => { r.contains = e.target.value; } })),
+      h('span', { class: 'muted' }, 'goes to'),
+      h('select', { style: 'width:160px', onchange: (e) => { r.category = e.target.value; } }, allCats().map((c) => h('option', { value: c, selected: r.category === c }, label(c)))),
+      h('button', { class: 'btn small icon ghost', title: 'Remove', onclick: () => { p.rules.splice(i, 1); drawRules(); } }, icon('x')))),
+    h('button', { class: 'btn small', onclick: () => { p.rules.push({ field: 'from', contains: '', category: p.categories[0] || 'inbox' }); drawRules(); } }, icon('plus'), 'Add rule'));
+  drawRules();
+  const saveSorting = h('button', { class: 'btn primary' }, 'Save sorting');
+  saveSorting.addEventListener('click', busy(saveSorting, savePrefs));
+
+  const tokensBox = h('div', {});
+  const drawTokens = async (fresh) => {
+    const list = await api('GET', 'me/tokens');
+    const tokenName = h('input', { placeholder: 'What is it for?' });
+    const create = h('button', { class: 'btn' }, icon('key'), 'Create token');
+    create.addEventListener('click', busy(create, async () => { const r = await api('POST', 'me/tokens', { name: tokenName.value || 'token' }); drawTokens(r.token); }));
+    tokensBox.replaceChildren(
+      fresh ? h('div', { class: 'note accent', style: 'margin-bottom:12px' }, h('div', { class: 'grow' }, h('b', {}, 'Copy this token now, it is shown only once.'), copyBox(fresh))) : null,
+      list.length ? h('table', {}, h('tbody', {}, list.map((t) => h('tr', {}, h('td', {}, t.name), h('td', { class: 'muted' }, fmtFull(t.created)),
+        h('td', { class: 'actions' }, h('button', { class: 'btn small danger', onclick: async () => { await api('DELETE', 'me/tokens/' + t.id); drawTokens(); } }, 'Revoke')))))) : h('p', { class: 'muted' }, 'No tokens yet.'),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'grow' }, tokenName), create));
+  };
+  drawTokens();
+
+  page('Settings', null,
+    h('div', { class: 'section' }, h('h3', {}, 'Profile'), h('div', { class: 'row' }, h('label', { class: 'field grow', style: 'margin:0' }, h('span', {}, 'Name shown to recipients'), name), h('div', { style: 'align-self:end' }, saveName))),
+    h('div', { class: 'section' }, h('h3', {}, 'Password'), h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Current'), cur), h('label', { class: 'field' }, h('span', {}, 'New'), neu)), savePw),
+    h('div', { class: 'section' }, h('h3', {}, 'Appearance'), seg),
+    h('div', { class: 'section' }, h('h3', {}, 'Reading and writing'), h('label', { class: 'check' }, images, 'Always load remote images'),
+      h('label', { class: 'field' }, h('span', {}, 'Signature'), signature), saveReading),
+    h('div', { class: 'section' }, h('h3', {}, 'Categories'), h('p', {}, 'Your own categories next to Inbox, Newsletters and the rest.'), chipEditor(p.categories, 'e.g. Work'),
+      h('h3', { style: 'margin-top:18px' }, 'Rules'), h('p', {}, 'Checked in order when mail arrives. The first match wins.'), rulesBox,
+      h('h3', { style: 'margin-top:18px' }, 'Blocked senders'), h('p', {}, 'An address, or a domain such as @shop.example. Their mail goes to Trash.'), chipEditor(p.blocked, 'spam@shop.example or @shop.example'),
+      h('div', { style: 'margin-top:14px' }, saveSorting)),
+    h('div', { class: 'section' }, h('h3', {}, 'API tokens'), h('p', {}, 'For scripts that send or read your mail over the API. See docs/api.md in the repository.'), tokensBox));
+}
+
+function renderShellKeep() { const hash = location.hash; renderShell(); location.hash = hash; route(); }
+
+// ---------- admin ----------
+
+let adminSettings = null;
+async function loadAdminSettings() { adminSettings = await api('GET', 'admin/settings'); return adminSettings; }
+async function saveAdminSettings() { adminSettings = await api('PUT', 'admin/settings', adminSettings); toast('Saved'); return adminSettings; }
+
+async function pageAdmin(sub) {
+  try {
+    if (sub === 'overview') return await adminOverview();
+    if (sub === 'users') return await adminUsers();
+    if (sub === 'domains') return await adminDomains();
+    if (sub === 'delivery') return await adminDelivery();
+    if (sub === 'spam') return await adminSpam();
+    if (sub === 'webhooks') return await adminWebhooks();
+    if (sub === 'queue') return await adminQueue();
+  } catch (e) { toast(e.message, true); }
+}
+
+function fmtUptime(s) { const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), mm = Math.floor(s % 3600 / 60); return d ? d + 'd ' + hh + 'h' : hh ? hh + 'h ' + mm + 'm' : mm + 'm'; }
+
+async function adminOverview() {
+  const o = await api('GET', 'admin/overview');
+  const st = o.stats;
+  const stat = (n, t) => h('div', { class: 'stat' }, h('b', {}, n), h('span', {}, t));
+  page('Overview', 'wren ' + o.version + ' on ' + o.hostname + ', up for ' + fmtUptime(o.uptime) + '. Counters start at zero with each restart.',
+    h('div', { class: 'stats' }, stat(st.received, 'messages received'), stat(st.delivered, 'stored in mailboxes'), stat(st.sent, 'sent out'),
+      stat(st.bounced, 'bounced'), stat(st.spam, 'sorted as spam'), stat(st.rejected, 'rejected'), stat(o.queue.pending, 'waiting in queue'), stat(o.users, 'accounts')),
+    h('div', { class: 'section' }, h('h3', {}, 'Server'), h('table', {}, h('tbody', {},
+      [['Storage', o.storage], ['Relay', o.relay], ['TLS', o.tls ? 'certificate loaded' : 'no certificate'], ['SMTP', o.listen.smtp.join(', ') || 'off'],
+        ['Submission', o.listen.submission.join(', ') || 'off'], ['SMTPS', o.listen.implicit_tls.join(', ') || 'off'], ['Web', o.listen.web],
+        ['Domains', o.domains.join(', ') || 'none'], ['Bayes filter', o.bayes.spam + ' spam / ' + o.bayes.ham + ' good mails learned']]
+        .map(([k, v]) => h('tr', {}, h('td', { class: 'muted', style: 'width:180px' }, k), h('td', {}, String(v))))))),
+    h('div', { class: 'section' }, h('h3', {}, 'Mailboxes'), o.mailboxes.length ? h('table', {}, h('tbody', {}, o.mailboxes.map((m) => h('tr', {}, h('td', {}, m.address), h('td', { class: 'muted' }, m.messages + ' messages'))))) : h('p', { class: 'muted' }, 'No mail yet.')));
+}
+
+async function adminUsers() {
+  const [users, s] = await Promise.all([api('GET', 'admin/users'), loadAdminSettings()]);
+  const localPart = h('input', { placeholder: 'anna' });
+  const domain = h('select', { style: 'width:auto' }, s.domains.map((d) => h('option', { value: d }, '@' + d)));
+  const name = h('input', { placeholder: 'Anna Schmidt' });
+  const pw = h('input', { type: 'password', autocomplete: 'new-password' });
+  const isAdmin = h('input', { type: 'checkbox' });
+  const create = h('button', { class: 'btn primary' }, icon('plus'), 'Create account');
+  create.addEventListener('click', busy(create, async () => {
+    await api('POST', 'admin/users', { address: localPart.value.trim() + '@' + domain.value, name: name.value, password: pw.value, admin: isAdmin.checked });
+    toast('Account created'); adminUsers();
+  }));
+  const act = (u, change, msg) => async () => { try { await api('PATCH', 'admin/users/' + encodeURIComponent(u.address), change); toast(msg); adminUsers(); } catch (e) { toast(e.message, true); } };
+  page('Accounts', 'Everyone with a mailbox. Accounts log in to the web panel and to SMTP submission with their address and password.',
+    h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Name'), h('th', {}, ''), h('th', {}, ''))),
+      h('tbody', {}, users.map((u) => h('tr', {}, h('td', {}, u.address), h('td', {}, u.name),
+        h('td', {}, u.admin ? h('span', { class: 'badge accent' }, 'admin') : null, ' ', u.disabled ? h('span', { class: 'badge warn' }, 'disabled') : null),
+        h('td', { class: 'actions' },
+          h('button', { class: 'btn small', onclick: act(u, { admin: !u.admin }, u.admin ? 'Admin rights removed' : 'Now an admin') }, u.admin ? 'Remove admin' : 'Make admin'), ' ',
+          h('button', { class: 'btn small', onclick: act(u, { disabled: !u.disabled }, u.disabled ? 'Enabled' : 'Disabled') }, u.disabled ? 'Enable' : 'Disable'), ' ',
+          h('button', { class: 'btn small', onclick: () => { const p = prompt('New password for ' + u.address + ' (at least 8 characters)'); if (p) act(u, { password: p }, 'Password set')(); } }, 'Password'), ' ',
+          h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Delete ' + u.address + '? Their mail stays stored.')) return; try { await api('DELETE', 'admin/users/' + encodeURIComponent(u.address)); adminUsers(); } catch (e) { toast(e.message, true); } } }, 'Delete'))))))),
+    h('div', { class: 'section' }, h('h3', {}, 'New account'),
+      s.domains.length ? [h('div', { class: 'grid2' },
+        h('label', { class: 'field' }, h('span', {}, 'Address'), h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { class: 'grow' }, localPart), domain)),
+        h('label', { class: 'field' }, h('span', {}, 'Name'), name),
+        h('label', { class: 'field' }, h('span', {}, 'Password'), pw),
+        h('label', { class: 'check', style: 'align-self:end;margin-bottom:22px' }, isAdmin, 'Admin')), create] : h('p', { class: 'muted' }, 'Add a domain first.')));
+}
+
+async function adminDomains() {
+  const s = await loadAdminSettings();
+  const host = h('input', { value: s.hostname });
+  const domains = s.domains.slice();
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  const dnsBox = h('div', {});
+  save.addEventListener('click', busy(save, async () => { adminSettings.hostname = host.value.trim(); adminSettings.domains = domains; await saveAdminSettings(); dnsInto(dnsBox); }));
+  page('Domains & DNS', 'The domains wren receives mail for, and the DNS records each one needs.',
+    h('div', { class: 'section' },
+      h('label', { class: 'field' }, h('span', {}, 'Host name of this server'), host, h('small', {}, 'Used in SMTP greetings and as the target of your MX records.')),
+      h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')), save),
+    h('div', { class: 'row', style: 'margin:22px 0 10px' }, h('h3', { style: 'margin:0' }, 'DNS records'), h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => dnsInto(dnsBox) }, icon('refresh'), 'Check again')),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
+    dnsBox);
+  dnsInto(dnsBox);
+}
+
+async function adminDelivery() {
+  const s = await loadAdminSettings();
+  const r = s.relay;
+  const modes = [['direct', 'Direct', 'wren looks up the MX of each recipient and delivers itself. Needs port 25 outbound.'],
+    ['smarthost', 'Smarthost', 'Hand outgoing mail to a provider such as Mailgun, SES or your ISP.'], ['off', 'Off', 'Only receive mail, never send to other servers.']];
+  const desc = h('p', { class: 'muted' });
+  const hostBox = h('div', {});
+  const seg = h('div', { class: 'segmented' });
+  const drawMode = () => {
+    seg.replaceChildren(...modes.map(([v, t]) => h('button', { class: r.mode === v ? 'on' : '', onclick: () => { r.mode = v; drawMode(); } }, t)));
+    desc.textContent = modes.find((m) => m[0] === r.mode)[2];
+    hostBox.classList.toggle('hide', r.mode !== 'smarthost');
+  };
+  const bind = (obj, key, attrs) => h('input', Object.assign({ value: obj[key] == null ? '' : obj[key], oninput: (e) => { obj[key] = attrs && attrs.type === 'number' ? Number(e.target.value) : e.target.value; } }, attrs || {}));
+  hostBox.append(h('div', { class: 'grid2' },
+    h('label', { class: 'field' }, h('span', {}, 'Host'), bind(r, 'host', { placeholder: 'smtp.mailgun.org' })),
+    h('label', { class: 'field' }, h('span', {}, 'Port'), bind(r, 'port', { type: 'number', placeholder: '587' })),
+    h('label', { class: 'field' }, h('span', {}, 'User name'), bind(r, 'username', { autocomplete: 'off' })),
+    h('label', { class: 'field' }, h('span', {}, 'Password'), bind(r, 'password', { type: 'password', autocomplete: 'new-password' })),
+    h('label', { class: 'field' }, h('span', {}, 'Encryption'), h('select', { onchange: (e) => { r.tls = e.target.value; } },
+      [['auto', 'Automatic (465 = TLS, else STARTTLS)'], ['starttls', 'STARTTLS'], ['implicit', 'TLS'], ['none', 'None']].map(([v, t]) => h('option', { value: v, selected: r.tls === v }, t))))));
+  drawMode();
+
+  const aliases = Object.entries(s.aliases || {}).map(([k, v]) => ({ k, v }));
+  const aliasBox = h('div', {});
+  const drawAliases = () => aliasBox.replaceChildren(...aliases.map((a, i) => h('div', { class: 'row', style: 'margin-bottom:8px' },
+    h('div', { class: 'grow' }, h('input', { value: a.k, placeholder: 'info@example.com or @example.com', oninput: (e) => { a.k = e.target.value; } })),
+    h('span', { class: 'muted' }, '→'),
+    h('div', { class: 'grow' }, h('input', { value: a.v, placeholder: 'anna@example.com, ben@gmail.com', oninput: (e) => { a.v = e.target.value; } })),
+    h('button', { class: 'btn small icon ghost', onclick: () => { aliases.splice(i, 1); drawAliases(); } }, icon('x')))),
+    h('button', { class: 'btn small', onclick: () => { aliases.push({ k: '', v: '' }); drawAliases(); } }, icon('plus'), 'Add alias'));
+  drawAliases();
+  const catchAll = h('input', { value: s.catch_all || '', placeholder: 'anna@example.com' });
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  save.addEventListener('click', busy(save, async () => {
+    adminSettings.aliases = Object.fromEntries(aliases.filter((a) => a.k.trim() && a.v.trim()).map((a) => [a.k.trim(), a.v.trim()]));
+    adminSettings.catch_all = catchAll.value.trim() || null;
+    await saveAdminSettings();
+  }));
+  page('Delivery', 'How mail leaves this server, and where incoming mail for addresses without an account goes.',
+    h('div', { class: 'section' }, h('h3', {}, 'Outgoing mail'), seg, desc, hostBox),
+    h('div', { class: 'section' }, h('h3', {}, 'Aliases'), h('p', {}, 'Forward an address to one or more mailboxes, local or elsewhere. @example.com catches the rest of a domain.'), aliasBox,
+      h('label', { class: 'field', style: 'margin-top:14px' }, h('span', {}, 'Catch-all for every domain'), catchAll)),
+    h('div', { class: 'section' }, h('h3', {}, 'Limits'), h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, h('span', {}, 'Largest message (MB)'), bind(s, 'max_message_mb', { type: 'number', min: 1 })),
+      h('label', { class: 'field' }, h('span', {}, 'Recipients per message'), bind(s, 'max_recipients', { type: 'number', min: 1 })))),
+    save);
+}
+
+async function adminSpam() {
+  const [s, o] = await Promise.all([loadAdminSettings(), api('GET', 'admin/overview')]);
+  const sp = s.spam;
+  const num = (key, step) => h('input', { type: 'number', step, value: sp[key], oninput: (e) => { sp[key] = Number(e.target.value); } });
+  const chk = (key, text) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: sp[key], onchange: (e) => { sp[key] = e.target.checked; } }), text);
+  const lists = sp.dnsbl.slice();
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  save.addEventListener('click', busy(save, async () => { sp.dnsbl = lists; await saveAdminSettings(); }));
+  page('Spam filter', 'Every incoming message gets a score. At the threshold it lands in Spam; above the reject score wren refuses it during the SMTP dialogue.',
+    h('div', { class: 'section' }, chk('enabled', 'Filter incoming mail'), chk('check_spf', 'Check SPF of the sending server'), chk('bayes', 'Learn from Spam and Not spam clicks (Bayes)'),
+      h('p', { class: 'muted' }, 'The Bayes filter has learned ' + o.bayes.spam + ' spam and ' + o.bayes.ham + ' good messages. It starts scoring after ten of each.')),
+    h('div', { class: 'section' }, h('h3', {}, 'Scores'), h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, h('span', {}, 'Move to Spam at'), num('threshold', 0.5), h('small', {}, 'Default 5')),
+      h('label', { class: 'field' }, h('span', {}, 'Reject at'), num('reject_above', 0.5), h('small', {}, '0 keeps everything')))),
+    h('div', { class: 'section' }, h('h3', {}, 'DNS blocklists'), h('p', {}, 'Optional. Some lists refuse queries from public resolvers, so set your own DNS server in wren.toml if you use them.'),
+      chipEditor(lists, 'zen.spamhaus.org')),
+    save);
+}
+
+async function adminWebhooks() {
+  const s = await loadAdminSettings();
+  const events = ['message.received', 'message.sent', 'message.bounced', 'spam.detected'];
+  const box = h('div', {});
+  const randomSecret = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const draw = () => box.replaceChildren(...s.webhooks.map((w, i) => h('div', { class: 'section' },
+    h('div', { class: 'row' }, h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: w.enabled, onchange: (e) => { w.enabled = e.target.checked; } }), 'Active'), h('span', { class: 'grow' }),
+      w.id ? h('button', { class: 'btn small', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', 'admin/webhooks/test', { id: w.id }); toast('Answered ' + r.status, r.status >= 300); } catch (er) { toast(er.message, true); } finally { b.disabled = false; } } }, 'Send test') : null,
+      h('button', { class: 'btn small danger', onclick: () => { s.webhooks.splice(i, 1); draw(); } }, 'Remove')),
+    h('label', { class: 'field', style: 'margin-top:12px' }, h('span', {}, 'URL'), h('input', { value: w.url, placeholder: 'https://example.com/hooks/mail', oninput: (e) => { w.url = e.target.value; } })),
+    h('div', { class: 'field' }, h('span', {}, 'Events (none ticked means all)'), h('div', { class: 'row' }, events.map((ev) => h('label', { class: 'check', style: 'margin:0 12px 0 0' },
+      h('input', { type: 'checkbox', checked: (w.events || []).includes(ev), onchange: (e) => { w.events = (w.events || []).filter((x) => x !== ev); if (e.target.checked) w.events.push(ev); } }), h('span', { class: 'mono' }, ev))))),
+    h('label', { class: 'field' }, h('span', {}, 'Secret for the X-Wren-Signature header (HMAC-SHA256)'), h('div', { class: 'row' }, h('div', { class: 'grow' }, h('input', { class: 'mono', value: w.secret, oninput: (e) => { w.secret = e.target.value; } })),
+      h('button', { class: 'btn small', onclick: () => { w.secret = randomSecret(); draw(); } }, 'Generate'))))),
+    h('button', { class: 'btn', onclick: () => { s.webhooks.push({ id: '', url: '', events: [], secret: randomSecret(), enabled: true }); draw(); } }, icon('plus'), 'Add webhook'));
+  draw();
+  const save = h('button', { class: 'btn primary', style: 'margin-top:16px' }, 'Save');
+  save.addEventListener('click', busy(save, async () => { await saveAdminSettings(); adminWebhooks(); }));
+  page('Webhooks', 'wren POSTs JSON to these URLs when something happens: { "event", "time", "data" }.', box, save);
+}
+
+async function adminQueue() {
+  const items = await api('GET', 'admin/queue');
+  page('Queue', 'Outgoing mail that has not been delivered yet, and mail that failed for good. wren retries for 48 hours.',
+    h('div', { class: 'row', style: 'margin-bottom:12px' }, h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: adminQueue }, icon('refresh'), 'Refresh')),
+    items.length ? h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Message'), h('th', {}, 'To'), h('th', {}, 'Tries'), h('th', {}, 'Status'), h('th', {}, ''))),
+      h('tbody', {}, items.map((it) => h('tr', {},
+        h('td', {}, h('div', {}, h('b', {}, it.subject || '(no subject)')), h('div', { class: 'muted', style: 'font-size:12px' }, 'from ' + (it.from || '<>') + ' · ' + fmtFull(it.created))),
+        h('td', {}, it.rcpts.join(', ')),
+        h('td', {}, it.attempts),
+        h('td', { style: 'max-width:320px' }, h('span', { class: 'badge ' + (it.state === 'failed' ? 'warn' : 'accent') }, it.state), ' ',
+          it.state === 'pending' && it.next_attempt ? h('span', { class: 'muted', style: 'font-size:12px' }, 'next try ' + fmtTime(it.next_attempt)) : null,
+          it.last_error ? h('div', { class: 'muted', style: 'font-size:12px;overflow-wrap:anywhere' }, it.last_error) : null),
+        h('td', { class: 'actions' },
+          h('button', { class: 'btn small', onclick: async () => { await api('POST', 'admin/queue/' + it.id + '/retry'); toast('Retrying'); setTimeout(adminQueue, 1500); } }, 'Retry'), ' ',
+          h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Drop this message?')) return; await api('DELETE', 'admin/queue/' + it.id); adminQueue(); } }, 'Drop')))))))
+      : h('div', { class: 'section empty' }, h('img', { src: '/favicon.svg', alt: '' }), 'The queue is empty.'));
+}
+
+// ---------- boot ----------
+
+document.addEventListener('keydown', (e) => {
+  if (!me || e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'c' && me.user.address && !document.querySelector('.overlay')) { e.preventDefault(); compose(); }
+  if (e.key === '/' && searchInput) { e.preventDefault(); searchInput.focus(); }
+});
+window.addEventListener('hashchange', route);
+setInterval(() => { if (me && document.visibilityState === 'visible') { refreshCounts(); if (mailEl && main.contains(mailEl) && !view.q && view.offset <= 50) loadList(true); } }, 30000);
+
+async function boot() {
+  applyTheme();
+  if (!token) {
+    try {
+      const s = await api('GET', 'setup');
+      return s.needs_setup ? renderSetup(s) : renderLogin();
+    } catch (e) {
+      root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'error' }, 'wren is not reachable: ' + e.message))));
+      return;
+    }
+  }
+  try { me = await api('GET', 'me'); } catch { token = null; local.set('wren.token', null); return boot(); }
+  mailEl = null;
+  renderShell();
+  route();
+}
+
+boot();
