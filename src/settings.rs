@@ -20,6 +20,8 @@ pub struct Settings {
     pub relay: RelaySettings,
     pub spam: SpamSettings,
     pub webhooks: Vec<Webhook>,
+    /// Where other servers reach this panel, e.g. https://mail.example.com; enables shared profile pictures.
+    pub public_url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -77,6 +79,7 @@ impl Default for Settings {
             relay: RelaySettings::default(),
             spam: SpamSettings::default(),
             webhooks: Vec::new(),
+            public_url: String::new(),
         }
     }
 }
@@ -118,6 +121,7 @@ impl Settings {
         self.max_message_mb = self.max_message_mb.clamp(1, 1024);
         self.max_recipients = self.max_recipients.clamp(1, 10_000);
         self.relay.host = self.relay.host.trim().to_string();
+        self.public_url = self.public_url.trim().trim_end_matches('/').to_string();
         if self.relay.tls.is_empty() {
             self.relay.tls = "auto".into();
         }
@@ -172,6 +176,9 @@ pub struct Prefs {
     pub unsubscribed: Vec<String>,
     pub load_images: bool,
     pub signature: String,
+    pub signature_html: String,
+    /// Let other wren servers fetch this account's profile picture.
+    pub avatar_public: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

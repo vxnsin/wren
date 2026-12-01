@@ -60,6 +60,52 @@ fn ok(v: Value) -> R {
     Ok(respond(200, "application/json", v.to_string().into_bytes()))
 }
 
+fn picture_response(p: &crate::avatar::Picture, cache: &'static str) -> Resp {
+    let mut r = respond(200, &p.content_type, util::b64_decode(&p.data).unwrap_or_default());
+    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static(cache));
+    r
+}
+
+/// The panel already cleans the signature; this keeps scripts and handlers out of mail even when the API is called directly.
+pub fn sanitize_signature(html: &str) -> String {
+    let mut s: String = html.chars().take(20_000).collect();
+    for tag in ["script", "style", "iframe", "object", "embed", "form"] {
+        while let Some(start) = s.to_ascii_lowercase().find(&format!("<{tag}")) {
+            let lower = s.to_ascii_lowercase();
+            let end = lower[start..].find(&format!("</{tag}>")).map(|e| start + e + tag.len() + 3).unwrap_or(s.len());
+            s.replace_range(start..end, "");
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut i = 0;
+    let bytes = s.as_bytes();
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'<' {
+            in_tag = true;
+        } else if c == b'>' {
+            in_tag = false;
+        }
+        if in_tag && (c == b' ' || c == b'\t' || c == b'\n') {
+            let rest = s[i + 1..].to_ascii_lowercase();
+            if rest.starts_with("on") && rest[2..].find('=').is_some_and(|eq| rest[2..2 + eq].chars().all(|ch| ch.is_ascii_alphabetic())) {
+                let skip_to = rest.find(['"', '\'']).and_then(|q| {
+                    let quote = rest.as_bytes()[q];
+                    rest[q + 1..].find(quote as char).map(|e| q + e + 2)
+                });
+                i += 1 + skip_to.unwrap_or(0);
+                out.push(' ');
+                continue;
+            }
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    let out = String::from_utf8(out.chars().map(|c| c as u8).collect()).unwrap_or_default();
+    out.replace("javascript:", "").replace("JavaScript:", "")
+}
+
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, E> {
     serde_json::from_slice(body).map_err(|e| bad(format!("invalid JSON: {e}")))
 }
@@ -98,6 +144,15 @@ async fn handle(app: Arc<App>, req: Request<Incoming>, peer: SocketAddr) -> Resp
             Ok(()) => respond(200, "application/json", br#"{"status":"ok"}"#.to_vec()),
             Err(e) => respond(503, "application/json", json!({ "status": "error", "error": e.to_string() }).to_string().into_bytes()),
         };
+    }
+    if let Some(addr) = path.strip_prefix("/avatar/") {
+        let addr = util::percent_decode(addr).to_ascii_lowercase();
+        if app.prefs(&addr).await.avatar_public {
+            if let Some(p) = crate::avatar::local(&app, &addr).await {
+                return picture_response(&p, "public, max-age=86400");
+            }
+        }
+        return respond(404, "text/plain", b"no picture".to_vec());
     }
     if !path.starts_with("/api/") {
         if method != "GET" && method != "HEAD" {
@@ -233,6 +288,37 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
         }
         ("POST", ["me", "password"]) => change_password(cx, &c, bearer.unwrap_or("")).await,
         ("PUT", ["me", "prefs"]) => save_prefs(cx, &c).await,
+        ("PUT", ["me", "avatar"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                content_type: String,
+                data: String,
+            }
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let b: Body = parse(cx.body)?;
+            if !crate::avatar::allowed_type(&b.content_type) {
+                return Err(bad("use a PNG, JPEG, WebP or GIF picture"));
+            }
+            let bytes = util::b64_decode(&b.data).ok_or_else(|| bad("the picture is not base64"))?;
+            if bytes.len() > crate::avatar::MAX_BYTES {
+                return Err(E(413, "the picture is larger than 400 KB".into()));
+            }
+            let pic = crate::avatar::Picture { content_type: b.content_type, data: util::b64_encode(&bytes), fetched: util::now() };
+            crate::avatar::set_local(app, &addr, &pic).await?;
+            ok(json!({ "ok": true }))
+        }
+        ("DELETE", ["me", "avatar"]) => {
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            crate::avatar::remove_local(app, &addr).await?;
+            ok(json!({ "ok": true }))
+        }
+        ("GET", ["avatar"]) => {
+            let addr = cx.q("address").unwrap_or_default().to_ascii_lowercase();
+            match crate::avatar::find(app, &addr).await {
+                Some(p) => Ok(picture_response(&p, "private, max-age=3600")),
+                None => Err(not_found()),
+            }
+        }
         ("GET", ["me", "tokens"]) => {
             let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
             ok(json!(app.tokens(&addr).await?))
@@ -450,6 +536,7 @@ async fn me(cx: &Cx<'_>, c: &Caller) -> R {
     let prefs = app.prefs(addr).await;
     ok(json!({
         "user": user_json(&u),
+        "has_avatar": crate::avatar::local(app, addr).await.is_some(),
         "prefs": prefs,
         "categories": categories(&prefs),
         "hostname": s.hostname,
@@ -499,6 +586,7 @@ async fn save_prefs(cx: &Cx<'_>, c: &Caller) -> R {
     }
     p.blocked = p.blocked.iter().map(|b| b.trim().to_ascii_lowercase()).filter(|b| !b.is_empty()).collect();
     p.signature = p.signature.chars().take(2000).collect();
+    p.signature_html = sanitize_signature(&p.signature_html);
     cx.app.save_prefs(&addr, &p).await?;
     ok(json!({ "prefs": p, "categories": categories(&p) }))
 }
@@ -1235,17 +1323,24 @@ async fn dns_check(app: &App, s: &Settings, domain: &str) -> Value {
     let smarthost = s.relay.mode == RelayMode::Smarthost;
     let spf_value =
         if smarthost { "v=spf1 mx include:<your provider's SPF domain> ~all".to_string() } else { "v=spf1 mx ~all".to_string() };
-    json!({
-        "domain": domain,
-        "records": [
-            { "type": "A", "name": host, "value": ip_hint, "ok": !host_ips.is_empty(), "found": host_ips,
-              "why": "lets other servers find your mail server by name" },
-            { "type": "MX", "name": domain, "value": format!("10 {host}"), "ok": mx_ok, "found": mx,
-              "why": "tells the world that mail for this domain goes to wren" },
-            { "type": "TXT", "name": domain, "value": spf_value, "ok": spf_ok, "found": spf,
-              "why": "SPF: which servers may send mail for this domain" },
-            { "type": "TXT", "name": format!("_dmarc.{domain}"), "value": format!("v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"),
-              "ok": dmarc.is_some(), "found": dmarc, "why": "DMARC: what receivers should do with mail that fails SPF" },
-        ],
-    })
+    let mut records = vec![
+        json!({ "type": "A", "name": host, "value": ip_hint, "ok": !host_ips.is_empty(), "found": host_ips,
+          "why": "lets other servers find your mail server by name" }),
+        json!({ "type": "MX", "name": domain, "value": format!("10 {host}"), "ok": mx_ok, "found": mx,
+          "why": "tells the world that mail for this domain goes to wren" }),
+        json!({ "type": "TXT", "name": domain, "value": spf_value, "ok": spf_ok, "found": spf,
+          "why": "SPF: which servers may send mail for this domain" }),
+        json!({ "type": "TXT", "name": format!("_dmarc.{domain}"), "value": format!("v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"),
+          "ok": dmarc.is_some(), "found": dmarc, "why": "DMARC: what receivers should do with mail that fails SPF" }),
+    ];
+    if !s.public_url.is_empty() {
+        let found = dns::txt(app.dns, &format!("_wren.{domain}"))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| crate::avatar::parse_record(t).is_some());
+        records.push(json!({ "type": "TXT", "name": format!("_wren.{domain}"), "value": format!("v=wren1; avatar={}/avatar/", s.public_url),
+          "ok": found.is_some(), "found": found, "optional": true, "why": "optional: other wren servers show your users' profile pictures" }));
+    }
+    json!({ "domain": domain, "records": records })
 }

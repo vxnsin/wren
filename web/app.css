@@ -311,3 +311,14 @@ body.page-drop::after {
 .toast { display: flex; align-items: center; gap: 14px; }
 .toast-action { border: 0; background: transparent; color: var(--accent-2); font-weight: 700; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
 .toast-action:hover { background: rgba(255, 255, 255, .12); }
+
+/* signature editor */
+.sig-wrap { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.sig-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(234, 88, 12, .15); }
+.sig-bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px; border-bottom: 1px solid var(--line); background: var(--sunken); align-items: center; }
+.sig-color { width: 34px; height: 30px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+.sig-edit { min-height: 110px; padding: 12px 14px; outline: none; line-height: 1.5; }
+.sig-edit img, .sig-body img { max-width: 220px; height: auto; }
+.sig-preview { border-top: 1px dashed var(--line); padding-top: 10px; }
+.sig-body { color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.avatar img { display: block; }

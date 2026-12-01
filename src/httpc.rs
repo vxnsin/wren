@@ -111,6 +111,77 @@ pub async fn post(url: &str, headers: &[(&str, String)], body: &[u8], public_onl
     .map_err(|_| "request timed out")?
 }
 
+pub struct Fetched {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+fn unchunk(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = data;
+    loop {
+        let nl = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = usize::from_str_radix(std::str::from_utf8(&rest[..nl]).ok()?.split(';').next()?.trim(), 16).ok()?;
+        rest = &rest[nl + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        out.extend_from_slice(rest.get(..size)?);
+        rest = rest.get(size + 2..)?;
+    }
+}
+
+/// GET with a size cap; `public_only` as in [`post`].
+pub async fn get(url: &str, max: usize, public_only: bool) -> Res<Fetched> {
+    let u = parse_url(url)?;
+    if public_only && !u.https {
+        return Err("only https links are followed".into());
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((u.host.as_str(), u.port)).await?.collect();
+    let addr = addrs.into_iter().find(|a| !public_only || is_public(a.ip())).ok_or("host resolves to no usable address")?;
+    let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr)).await.map_err(|_| "connect timed out")??;
+    let io: Box<dyn Io> = if u.https {
+        let name = rustls::pki_types::ServerName::try_from(u.host.clone())?;
+        Box::new(TlsConnector::from(crate::tls::client_config(true)).connect(name, tcp).await?)
+    } else {
+        Box::new(tcp)
+    };
+    let mut w = Wire::new(io);
+    let host_header =
+        if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
+    let req = format!("GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: wren/{VERSION}\r\nConnection: close\r\n\r\n", u.path);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        w.send(req.as_bytes()).await?;
+        let line = w.read_line(8192).await?.ok_or("connection closed")?;
+        let line = String::from_utf8_lossy(&line).into_owned();
+        let status = line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| format!("bad status line: {line}"))?;
+        let (mut content_type, mut chunked) = (String::new(), false);
+        loop {
+            let h = w.read_line(8192).await?.ok_or("connection closed")?;
+            if h.is_empty() {
+                break;
+            }
+            let h = String::from_utf8_lossy(&h).into_owned();
+            if let Some((k, v)) = h.split_once(':') {
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "content-type" => content_type = v.trim().to_ascii_lowercase(),
+                    "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                    _ => {}
+                }
+            }
+        }
+        let raw = w.read_to_end(max + 1).await?;
+        if raw.len() > max {
+            return Err("response too large".into());
+        }
+        let body = if chunked { unchunk(&raw).ok_or("bad chunked body")? } else { raw };
+        Ok::<Fetched, crate::BoxErr>(Fetched { status, content_type, body })
+    })
+    .await
+    .map_err(|_| "request timed out")?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

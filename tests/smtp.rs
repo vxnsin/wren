@@ -297,3 +297,14 @@ async fn shared_mailboxes_follow_membership() {
         "admins do not read personal mailboxes"
     );
 }
+
+#[test]
+fn signature_sanitizer_strips_scripts_and_handlers() {
+    let dirty = r#"<b onclick="alert(1)">Luis</b><script>alert(2)</script><a href="javascript:alert(3)">x</a><img src="https://x/logo.png" onerror='y()'>"#;
+    let clean = wren::api::sanitize_signature(dirty);
+    assert!(
+        !clean.contains("onclick") && !clean.contains("onerror") && !clean.contains("<script") && !clean.contains("javascript:"),
+        "{clean}"
+    );
+    assert!(clean.contains("<b") && clean.contains("Luis") && clean.contains("https://x/logo.png"));
+}

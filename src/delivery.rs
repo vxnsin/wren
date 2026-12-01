@@ -128,6 +128,12 @@ pub async fn deliver(app: &Arc<App>, env: &Envelope, raw: &[u8]) -> Result<Strin
     }
 
     let mut first_id = None;
+    if verdict.spf == Some(spam::Spf::Pass) && !env.from.is_empty() {
+        let header_from = mime::address_in(mime::get(&mime::headers(raw), "from").unwrap_or(""));
+        if util::domain_of(&header_from) == util::domain_of(&env.from) {
+            tokio::spawn(crate::avatar::learn(app.clone(), header_from));
+        }
+    }
     if !local.is_empty() {
         let mut head = format!("Return-Path: <{}>\r\n", env.from);
         if let (Some(spf), Some(ip)) = (verdict.spf, env.peer) {

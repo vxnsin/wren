@@ -172,6 +172,86 @@ function bird(kind) {
   return wrap;
 }
 
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/// Initials at once, swapped for the picture when the server has one.
+const avatarCache = new Map();
+function avatarEl(address, name, size) {
+  const el = h('div', { class: 'avatar', style: size ? 'width:' + size + 'px;height:' + size + 'px;font-size:' + Math.round(size / 2.6) + 'px' : null }, initials(name || address));
+  if (!address) return el;
+  if (!avatarCache.has(address)) {
+    avatarCache.set(address, api('GET', 'avatar?address=' + encodeURIComponent(address)).then((b) => URL.createObjectURL(b)).catch(() => null));
+  }
+  avatarCache.get(address).then((url) => {
+    if (url) put(el, h('img', { src: url, alt: '', style: 'width:100%;height:100%;border-radius:50%;object-fit:cover' }));
+  });
+  return el;
+}
+
+/// Center crop to a square JPEG, returned as base64.
+function squareImage(file, size) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.width, img.height);
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+      resolve(c.toDataURL('image/jpeg', 0.88).split(',')[1]);
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror = () => reject(new Error('That file is not an image'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+/// Keeps formatting tags, links and images; drops scripts, styles and event handlers.
+function cleanHtml(html) {
+  const allowed = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'A', 'BR', 'P', 'DIV', 'SPAN', 'FONT', 'IMG', 'UL', 'OL', 'LI', 'SMALL', 'HR']);
+  const doc = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
+  const walk = (node) => {
+    for (const child of [...node.children]) {
+      if (!allowed.has(child.tagName)) { child.replaceWith(...(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT'].includes(child.tagName) ? [] : child.childNodes)); continue; }
+      for (const a of [...child.attributes]) {
+        const ok = ['href', 'src', 'alt', 'style', 'color', 'width', 'height', 'target'].includes(a.name) && !/^\s*javascript:/i.test(a.value);
+        if (!ok) child.removeAttribute(a.name);
+      }
+      if (child.tagName === 'A') child.setAttribute('target', '_blank');
+      walk(child);
+    }
+  };
+  const root = doc.body.firstChild;
+  walk(root);
+  return root.innerHTML;
+}
+
+function signatureEditor(initial) {
+  const area = h('div', { class: 'sig-edit', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Signature' });
+  area.innerHTML = cleanHtml(initial || '');
+  const cmd = (name, value) => { area.focus(); document.execCommand(name, false, value); };
+  const color = h('input', { type: 'color', value: '#ea580c', title: 'Text color', class: 'sig-color', oninput: (e) => cmd('foreColor', e.target.value) });
+  const tool = (label, title, fn) => h('button', { type: 'button', class: 'btn small', title, onclick: fn }, label);
+  const bar = h('div', { class: 'sig-bar' },
+    tool(h('b', {}, 'B'), 'Bold', () => cmd('bold')),
+    tool(h('i', {}, 'I'), 'Italic', () => cmd('italic')),
+    tool(h('u', {}, 'U'), 'Underline', () => cmd('underline')),
+    tool('Small', 'Smaller text', () => cmd('fontSize', '2')),
+    tool('Link', 'Add a link', () => { const u = prompt('Link address (https://…)'); if (u && /^https?:\/\//.test(u)) cmd('createLink', u); }),
+    tool(icon('image'), 'Image from a web address, e.g. your logo', () => { const u = prompt('Image address (https://…)'); if (u && /^https:\/\//.test(u)) cmd('insertImage', u); }),
+    color,
+    tool('Clear', 'Remove formatting', () => cmd('removeFormat')));
+  area.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const html = e.clipboardData.getData('text/html');
+    if (html) cmd('insertHTML', cleanHtml(html)); else cmd('insertText', e.clipboardData.getData('text/plain'));
+  });
+  return {
+    el: h('div', { class: 'sig-wrap' }, bar, area),
+    html: () => cleanHtml(area.innerHTML).replace(/^(<br>)+|(<br>)+$/g, ''),
+    text: () => area.innerText.trim(),
+  };
+}
+
 /// `action` = { label, run, ms } adds a button, e.g. Undo.
 function toast(msg, bad, action) {
   const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, h('span', {}, msg),
@@ -448,7 +528,7 @@ function renderShell() {
         } }, icon('moon'))),
       u.address ? h('button', { class: 'btn primary compose', onclick: () => compose() }, icon('compose'), 'New message') : null,
       nav,
-      h('div', { class: 'me' }, h('div', { class: 'avatar' }, initials(u.name || u.address)),
+      h('div', { class: 'me' }, avatarEl(u.address, u.name || u.address),
         h('div', { class: 'who' }, h('b', {}, u.name || (u.address || 'API').split('@')[0]), h('span', {}, u.address || 'token')),
         h('button', { class: 'btn small icon ghost', title: 'Log out', onclick: signOut }, icon('logout')))),
     h('div', { class: 'main' },
@@ -624,7 +704,7 @@ async function openMessage(id) {
     h('span', { class: 'file', onclick: () => download('messages/' + id + '/attachments/' + a.index, a.filename) }, icon('clip'), a.filename, h('span', { class: 'muted' }, fmtSize(a.size))))) : null;
   put(readerEl, bar, h('div', { class: 'scroll' },
     h('h1', {}, m.subject || '(no subject)'),
-    h('div', { class: 'sender' }, h('div', { class: 'avatar' }, initials(m.from_name || m.from)),
+    h('div', { class: 'sender' }, avatarEl(m.from, m.from_name || m.from),
       h('div', { class: 'meta' }, h('div', {}, h('b', {}, m.from_name || m.from), ' ', m.from_name ? h('span', { class: 'muted' }, '<' + m.from + '>') : null),
         h('div', { class: 'muted' }, 'To ', hd.to || m.to || m.mailbox, hd.cc ? ', cc ' + hd.cc : '')),
       h('span', { class: 'muted', style: 'font-size:12.5px;white-space:nowrap' }, fmtFull(m.received))),
@@ -690,8 +770,13 @@ function compose(pre) {
   const ccLine = h('div', { class: 'line hide' }, h('span', {}, 'Cc'), cc.el);
   const bccLine = h('div', { class: 'line hide' }, h('span', {}, 'Bcc'), bcc.el);
   const subject = h('input', { value: pre.subject || '' });
-  const sig = me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
+  const sigHtml = me.prefs && me.prefs.signature_html ? me.prefs.signature_html : '';
+  const sig = !sigHtml && me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
   const text = h('textarea', {}, (pre.text !== undefined ? sig + pre.text : sig));
+  const withSig = h('input', { type: 'checkbox', checked: true });
+  const sigPreview = sigHtml ? h('div', { class: 'sig-preview' },
+    h('label', { class: 'check', style: 'margin:0 0 6px' }, withSig, 'Signature'), h('div', { class: 'sig-body' })) : null;
+  if (sigPreview) sigPreview.querySelector('.sig-body').innerHTML = sigHtml;
   const chips = h('div', { class: 'chips' });
   const picker = h('input', { type: 'file', multiple: true, class: 'hide' });
   const drawChips = () => put(chips, ...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
@@ -733,13 +818,18 @@ function compose(pre) {
           h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); cc.focus(); } }, 'Cc/Bcc'))),
         ccLine, bccLine,
         h('label', { class: 'line' }, h('span', {}, 'Subject'), subject),
-        text, chips, picker),
+        text, sigPreview, chips, picker),
       h('footer', {}, send, h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, icon('clip'), 'Attach'),
         h('span', { class: 'grow' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Ctrl+Enter sends'))));
   const doSend = busy(send, async () => {
-    const split = (v) => v.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
     const body = { to: to.values(), cc: cc.values(), bcc: bcc.values(), subject: subject.value, text: text.value,
       attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })) };
+    if (sigHtml && withSig.checked) {
+      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const sigText = sigPreview.querySelector('.sig-body').innerText;
+      body.html = '<div style="white-space:pre-wrap">' + esc(text.value) + '</div><br><div>-- </div>' + sigHtml;
+      body.text = text.value + '\n\n-- \n' + sigText;
+    }
     if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
     if (fromSelect.value) body.account = fromSelect.value;
     if (!body.to.length && !body.cc.length && !body.bcc.length) throw new Error('Add a recipient');
@@ -919,10 +1009,38 @@ async function pageSettings() {
   const seg = h('div', { class: 'segmented' }, ['system', 'light', 'dark'].map((t) => h('button', { class: t === theme ? 'on' : '', onclick: () => { local.set('wren.theme', t === 'system' ? null : t); applyTheme(); pageSettings(); } }, t[0].toUpperCase() + t.slice(1))));
 
   const images = h('input', { type: 'checkbox', checked: p.load_images, onchange: (e) => { p.load_images = e.target.checked; } });
-  const signature = h('textarea', { rows: 4 }, p.signature || '');
-  signature.addEventListener('input', () => { p.signature = signature.value; });
+  const signature = signatureEditor(p.signature_html || escapeHtml(p.signature || '').replace(/\n/g, '<br>'));
   const saveReading = h('button', { class: 'btn' }, 'Save');
-  saveReading.addEventListener('click', busy(saveReading, savePrefs));
+  saveReading.addEventListener('click', busy(saveReading, async () => {
+    p.signature_html = signature.html();
+    p.signature = signature.text();
+    await savePrefs();
+  }));
+
+  const avatarBox = h('div', { class: 'row', style: 'gap:16px' });
+  const drawAvatar = () => {
+    const pickPic = h('input', { type: 'file', accept: 'image/*', class: 'hide' });
+    pickPic.addEventListener('change', async () => {
+      const f = pickPic.files[0];
+      if (!f) return;
+      try {
+        const data = await squareImage(f, 256);
+        await api('PUT', 'me/avatar', { content_type: 'image/jpeg', data });
+        avatarCache.delete(me.user.address);
+        me.has_avatar = true;
+        toast('Profile picture saved');
+        renderShellKeep();
+      } catch (e) { toast(e.message, true); }
+    });
+    const shareIt = h('input', { type: 'checkbox', checked: p.avatar_public, onchange: async (e) => { p.avatar_public = e.target.checked; await savePrefs(); } });
+    put(avatarBox, avatarEl(me.user.address, me.user.name || me.user.address, 72),
+      h('div', { style: 'display:grid;gap:8px' },
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => pickPic.click() }, icon('image'), me.has_avatar ? 'Change picture' : 'Upload picture'),
+          me.has_avatar ? h('button', { class: 'btn danger', onclick: async () => { await api('DELETE', 'me/avatar'); avatarCache.delete(me.user.address); me.has_avatar = false; renderShellKeep(); } }, 'Remove') : null),
+        h('label', { class: 'check', style: 'margin:0' }, shareIt, 'Show it to other wren servers I write to'),
+        pickPic));
+  };
+  drawAvatar();
 
   const allCats = () => ['inbox', 'newsletters', 'notifications', 'spam', 'sent', 'trash', ...p.categories];
   const rulesBox = h('div', {});
@@ -954,11 +1072,11 @@ async function pageSettings() {
   drawTokens();
 
   page('Settings', null,
-    h('div', { class: 'section' }, h('h3', {}, 'Profile'), h('div', { class: 'row' }, h('label', { class: 'field grow', style: 'margin:0' }, h('span', {}, 'Name shown to recipients'), name), h('div', { style: 'align-self:end' }, saveName))),
+    h('div', { class: 'section' }, h('h3', {}, 'Profile'), avatarBox, h('div', { class: 'row', style: 'margin-top:16px' }, h('label', { class: 'field grow', style: 'margin:0' }, h('span', {}, 'Name shown to recipients'), name), h('div', { style: 'align-self:end' }, saveName))),
     h('div', { class: 'section' }, h('h3', {}, 'Password'), h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Current'), cur), h('label', { class: 'field' }, h('span', {}, 'New'), neu)), savePw),
     h('div', { class: 'section' }, h('h3', {}, 'Appearance'), seg),
     h('div', { class: 'section' }, h('h3', {}, 'Reading and writing'), h('label', { class: 'check' }, images, 'Always load remote images'),
-      h('label', { class: 'field' }, h('span', {}, 'Signature'), signature), saveReading),
+      h('div', { class: 'field' }, h('span', {}, 'Signature'), signature.el), saveReading),
     h('div', { class: 'section' }, h('h3', {}, 'Categories'), h('p', {}, 'Your own categories next to Inbox, Newsletters and the rest.'), chipEditor(p.categories, 'e.g. Work'),
       h('h3', { style: 'margin-top:18px' }, 'Rules'), h('p', {}, 'Checked in order when mail arrives. The first match wins.'), rulesBox,
       h('h3', { style: 'margin-top:18px' }, 'Blocked senders'), h('p', {}, 'An address, or a domain such as @shop.example. Their mail goes to Trash.'), chipEditor(p.blocked, 'spam@shop.example or @shop.example'),
@@ -1153,14 +1271,16 @@ async function adminUsers() {
 async function adminDomains() {
   const s = await loadAdminSettings();
   const host = h('input', { value: s.hostname });
+  const publicUrl = h('input', { value: s.public_url || '', placeholder: 'https://mail.example.com' });
   const domains = s.domains.slice();
   const save = h('button', { class: 'btn primary' }, 'Save');
   const dnsBox = h('div', {});
-  save.addEventListener('click', busy(save, async () => { adminSettings.hostname = host.value.trim(); adminSettings.domains = domains; await saveAdminSettings(); dnsInto(dnsBox); }));
+  save.addEventListener('click', busy(save, async () => { adminSettings.hostname = host.value.trim(); adminSettings.domains = domains; adminSettings.public_url = publicUrl.value.trim(); await saveAdminSettings(); dnsInto(dnsBox); }));
   page('Domains & DNS', 'The domains wren receives mail for, and the DNS records each one needs.',
     h('div', { class: 'section' },
       h('label', { class: 'field' }, h('span', {}, 'Host name of this server'), host, h('small', {}, 'Used in SMTP greetings and as the target of your MX records.')),
-      h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')), save),
+      h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')),
+      h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show your users2019 profile pictures.')), save),
     h('div', { class: 'row', style: 'margin:22px 0 10px' }, h('h3', { style: 'margin:0' }, 'DNS records'), h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => dnsInto(dnsBox) }, icon('refresh'), 'Check again')),
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
     dnsBox);
