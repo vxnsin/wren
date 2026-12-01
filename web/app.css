@@ -16,7 +16,6 @@
   --bad-soft: #fdecec;
   --shadow: 0 1px 2px rgba(28, 25, 23, .05), 0 8px 24px rgba(28, 25, 23, .06);
   --radius: 12px;
-  --grad: linear-gradient(135deg, #ea580c, #fbbf24);
   color-scheme: light;
 }
 
@@ -83,9 +82,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 
 /* auth screens */
-.auth { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background:
-  radial-gradient(900px 500px at 10% -10%, rgba(251, 191, 36, .16), transparent 60%),
-  radial-gradient(800px 600px at 110% 110%, rgba(234, 88, 12, .14), transparent 60%), var(--bg); }
+.auth { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); }
 .auth .card { width: min(440px, 100%); padding: 32px; }
 .auth .brand { display: grid; place-items: center; margin-bottom: 18px; }
@@ -93,7 +90,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .auth p.lead { margin: 0 0 22px; color: var(--muted); }
 .steps { display: flex; gap: 6px; margin-bottom: 22px; }
 .steps i { height: 4px; flex: 1; border-radius: 4px; background: var(--line); }
-.steps i.on { background: var(--grad); }
+.steps i.on { background: var(--accent); }
 .code-input { letter-spacing: .4em; text-transform: uppercase; text-align: center; font-size: 20px !important; height: 52px !important; }
 .error { color: var(--bad); background: var(--bad-soft); padding: 10px 12px; border-radius: 10px; margin-bottom: 14px; font-size: 13px; }
 
@@ -114,7 +111,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .nav a .n { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .nav a.on .n, .nav a .n.unread { color: var(--accent-text); font-weight: 700; }
 .side .me { border-top: 1px solid var(--line); padding: 12px 14px; display: flex; align-items: center; gap: 10px; }
-.avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--grad); flex: none; font-size: 13px; }
+.avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--accent); flex: none; font-size: 13px; }
 .me .who { min-width: 0; flex: 1; }
 .me .who b, .me .who span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me .who span { font-size: 12px; color: var(--muted); }
@@ -136,7 +133,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .item:hover { background: var(--sunken); }
 .item.on { background: var(--accent-soft); }
 .item .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; }
-.item.unread .dot { background: var(--grad); }
+.item.unread .dot { background: var(--accent); }
 .item .from { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item.unread .from, .item.unread .subj { font-weight: 700; }
 .item .time { font-size: 12px; color: var(--muted); white-space: nowrap; }
