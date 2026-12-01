@@ -117,11 +117,22 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .me .who span { font-size: 12px; color: var(--muted); }
 
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.top { height: 60px; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.top .menu { display: none; }
-.search { position: relative; flex: 1; max-width: 560px; }
-.search svg { position: absolute; left: 11px; top: 10px; color: var(--faint); }
-.search input { padding-left: 36px; background: var(--sunken); border-color: transparent; }
+.top { position: relative; height: 64px; display: flex; align-items: center; justify-content: center; padding: 0 64px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.top .menu { display: none; position: absolute; left: 12px; }
+.search { position: relative; flex: 1; max-width: 600px; }
+.search svg { position: absolute; left: 15px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; transition: color .15s; }
+.search input { height: 42px; padding: 0 48px 0 44px; border-radius: 999px; background: var(--sunken); border: 1px solid transparent; font-size: 14.5px; }
+.search input::placeholder { color: var(--faint); }
+.search input:hover { border-color: var(--line); }
+.search input:focus { background: var(--panel); border-color: var(--accent); }
+.search:focus-within svg { color: var(--accent); }
+.search kbd {
+  position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none;
+  font: 11.5px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); padding: 1px 7px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--panel); transition: opacity .15s;
+}
+.search:focus-within kbd { opacity: 0; }
+.search input::-webkit-search-cancel-button { display: none; }
 .content { flex: 1; min-height: 0; overflow: auto; }
 
 /* mail view */
@@ -246,6 +257,8 @@ td.actions { text-align: right; white-space: nowrap; }
   .side { position: fixed; inset: 0 auto 0 0; width: 270px; z-index: 30; transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow); }
   .shell.drawer .side { transform: none; }
   .top .menu { display: inline-flex; }
+  .top { padding: 0 12px 0 60px; }
+  .search kbd { display: none; }
   .mail { grid-template-columns: 1fr; }
   .mail .reader { display: none; }
   .mail.reading .list { display: none; }

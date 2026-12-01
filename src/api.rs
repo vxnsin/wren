@@ -242,6 +242,23 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
             if app.delete_token(&addr, id).await? { ok(json!({ "ok": true })) } else { Err(not_found()) }
         }
         ("GET", ["mailbox"]) => list_mailbox(cx, &c).await,
+        ("GET", ["mailbox", "wait"]) => {
+            let mb = c.mailbox(cx)?;
+            let since: Option<u64> = cx.q("since").and_then(|v| v.parse().ok());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+            loop {
+                let notified = app.changed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let version = app.mailbox_version(&mb);
+                if since != Some(version) {
+                    return ok(json!({ "version": version }));
+                }
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return ok(json!({ "version": version }));
+                }
+            }
+        }
         ("GET", ["mailbox", "counts"]) => {
             let mb = c.mailbox(cx)?;
             ok(counts(app, &mb).await?)

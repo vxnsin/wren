@@ -355,6 +355,8 @@ function markNav() {
 async function refreshCounts() {
   if (!me || !me.user.address) return;
   try { counts = await api('GET', 'mailbox/counts'); drawNav(); } catch { /* keep old counts */ }
+  const unread = counts.inbox ? counts.inbox.unread : 0;
+  document.title = unread ? '(' + unread + ') wren' : 'wren';
 }
 
 function renderShell() {
@@ -379,7 +381,7 @@ function renderShell() {
     h('div', { class: 'main' },
       h('div', { class: 'top' },
         h('button', { class: 'btn icon ghost menu', onclick: () => shell.classList.toggle('drawer') }, icon('menu')),
-        h('div', { class: 'search' }, icon('search'), searchInput)),
+        h('div', { class: 'search' }, icon('search'), searchInput, h('kbd', { title: 'Press / to search' }, '/'))),
       main));
   shell.addEventListener('click', (e) => {
     if (e.target.closest('.nav a') || (!e.target.closest('.side') && !e.target.closest('.menu'))) shell.classList.remove('drawer');
@@ -448,7 +450,7 @@ function drawList() {
       h('span', { class: 'dot' }),
       h('span', { class: 'from' }, c === 'sent' ? 'To: ' + (m.to || '') : (m.from_name || m.from || '(unknown sender)')),
       h('span', { class: 'time' }, h('span', { class: 'flags' }, star, m.attachments ? icon('clip') : null), ' ', fmtTime(m.received)),
-      h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, m.spam_score.toFixed(1)) : null),
+      h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' && m.spam_score > 0 ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'Spam score' }, 'score ' + m.spam_score.toFixed(1)) : null),
       h('span', { class: 'prev' }, m.preview));
   });
   const empty = !items.length ? h('div', { class: 'empty' }, bird(view.q ? 'search' : c === 'inbox' ? 'sleep' : 'sit'), h('div', {}, view.q ? 'Nothing matches your search.' : c === 'inbox' ? 'All caught up.' : 'Nothing here.')) : null;
@@ -965,7 +967,25 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' && searchInput) { e.preventDefault(); searchInput.focus(); }
 });
 window.addEventListener('hashchange', route);
-setInterval(() => { if (me && document.visibilityState === 'visible') { refreshCounts(); if (mailEl && main.contains(mailEl) && !view.q && view.offset <= 50) loadList(true); } }, 30000);
+// The server holds /api/mailbox/wait open until something arrives, so new mail shows up at once.
+let liveRun = 0;
+async function live() {
+  const run = ++liveRun;
+  let version = null;
+  while (run === liveRun && me && me.user.address) {
+    try {
+      const r = await api('GET', 'mailbox/wait' + (version == null ? '' : '?since=' + version));
+      if (run !== liveRun) return;
+      if (version != null && r.version !== version) {
+        refreshCounts();
+        if (mailEl && main.contains(mailEl) && !view.q && view.offset <= 50) loadList(true);
+      }
+      version = r.version;
+    } catch {
+      await new Promise((res) => setTimeout(res, 4000));
+    }
+  }
+}
 
 async function boot() {
   applyTheme();
@@ -982,6 +1002,7 @@ async function boot() {
   mailEl = null;
   renderShell();
   route();
+  live();
 }
 
 boot();

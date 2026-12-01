@@ -87,6 +87,7 @@ pub async fn store_local(app: &Arc<App>, mailbox: &str, msg: &[u8], verdict: &Ve
         s.seen = true;
     }
     app.store.put(&s, msg).await?;
+    app.mailbox_changed(mailbox);
     Stats::bump(&app.stats.delivered);
     if s.category != "sent" {
         let data = json!({

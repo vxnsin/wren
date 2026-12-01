@@ -82,6 +82,8 @@ pub struct App {
     sessions: Mutex<HashMap<String, Session>>,
     setup_code: Mutex<Option<String>>,
     failures: Mutex<HashMap<IpAddr, (u32, i64)>>,
+    changes: Mutex<HashMap<String, u64>>,
+    pub changed: tokio::sync::Notify,
 }
 
 const SESSION_DAYS: i64 = 30;
@@ -124,6 +126,8 @@ impl App {
             sessions: Mutex::new(HashMap::new()),
             setup_code: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
+            changes: Mutex::new(HashMap::new()),
+            changed: tokio::sync::Notify::new(),
         });
         app.seed_admin().await?;
         if app.needs_setup().await? {
@@ -150,6 +154,16 @@ impl App {
         }
         crate::info!("created admin account {email}");
         Ok(())
+    }
+
+    /// Wakes browsers waiting on `/api/mailbox/wait` for this mailbox.
+    pub fn mailbox_changed(&self, mailbox: &str) {
+        *self.changes.lock().unwrap().entry(mailbox.to_string()).or_insert(0) += 1;
+        self.changed.notify_waiters();
+    }
+
+    pub fn mailbox_version(&self, mailbox: &str) -> u64 {
+        self.changes.lock().unwrap().get(mailbox).copied().unwrap_or(0)
     }
 
     pub async fn needs_setup(&self) -> Res<bool> {
