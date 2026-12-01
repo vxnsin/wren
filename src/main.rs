@@ -158,9 +158,23 @@ async fn run(path: Option<&Path>) -> Res<()> {
     }
     tokio::spawn(queue::run(app.clone()));
     tokio::spawn(wren::accounts::run(app.clone()));
+    if app.store.cached() {
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Err(e) = a.store.flush().await {
+                    wren::warn!("cache flush: {e}");
+                }
+            }
+        });
+    }
 
     let s = app.settings();
     rows.push(("storage".into(), format!("{} ({})", app.store.kind(), util::mask_url(&app.cfg.storage.url))));
+    if app.store.cached() {
+        rows.push(("cache".into(), util::mask_url(&app.cfg.storage.cache)));
+    }
     rows.push(("relay".into(), format!("{:?}", s.relay.mode).to_lowercase()));
     rows.push(("hostname".into(), s.hostname.clone()));
     rows.push(("domains".into(), if s.domains.is_empty() { "(none yet)".into() } else { s.domains.join(", ") }));
@@ -180,6 +194,9 @@ async fn run(path: Option<&Path>) -> Res<()> {
     wren::info!("ready");
     shutdown_signal().await;
     wren::info!("stopping");
+    if let Err(e) = app.store.flush().await {
+        wren::warn!("cache flush on shutdown: {e}");
+    }
     Ok(())
 }
 
@@ -201,7 +218,7 @@ async fn health(path: Option<&Path>) -> Res<()> {
 
 async fn user(path: Option<&Path>, args: &[String]) -> Res<()> {
     let cfg = Config::load(path)?;
-    let store = Store::open(&cfg.storage.url, &cfg.storage.prefix).await?;
+    let store = Store::from_config(&cfg.storage).await?;
     let sub = args.first().map(String::as_str).unwrap_or("list");
     let address = args.get(1).map(|a| a.trim().to_ascii_lowercase());
     match (sub, address) {

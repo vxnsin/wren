@@ -21,13 +21,16 @@ allow_insecure_auth = false
 
 [storage]
 # maildir:./data
-# redis://:password@127.0.0.1:6379/0      (Dragonfly, Valkey and KeyDB too; rediss:// for TLS)
-# mongodb://user:pass@127.0.0.1:27017/wren
 # postgres://user:pass@127.0.0.1/wren
 # mysql://user:pass@127.0.0.1/wren
+# mongodb://user:pass@127.0.0.1:27017/wren
 # sqlite://wren.db
 url = "maildir:./data"
 prefix = "wren:"
+# Optional cache in front of the store: Redis, Dragonfly, Valkey or KeyDB (rediss:// for TLS).
+# Flag changes are written there first and persisted to the store within a second.
+# cache = "redis://:password@127.0.0.1:6379/0"
+# cache_ttl = 3600
 
 [relay]
 queue_dir = "./queue"

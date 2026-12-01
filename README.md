@@ -44,6 +44,8 @@ wren has no IMAP. Mail clients such as Thunderbird can send through it, and read
 
 Each message gets a score from header checks, SPF, optional DNS blocklists and a Bayes filter. The Bayes filter learns from you: moving a message into Spam or out of it trains it. Every message shows its score and the reasons behind it.
 
+Mail that wren pulls from a linked Gmail, iCloud or other IMAP account goes through the same checks. Anything the provider already filed in its own spam folder lands in Spam as well, and the Bayes filter learns from it.
+
 ### Newsletters
 
 The Newsletters view groups mail by sender. Unsubscribe uses the one-click method from RFC 8058 when the sender offers it, and otherwise sends the unsubscribe mail for you. Block a sender and their mail goes straight to Trash.
@@ -54,18 +56,19 @@ The Newsletters view groups mail by sender. Unsubscribe uses the one-click metho
 
 ### Storage
 
-Pick a backend with one URL:
+Mail, users, settings and the spam filter live in one store, picked with a URL:
 
-| Backend | URL |
+| Store | URL |
 | --- | --- |
 | Maildir on disk (default) | `maildir:./data` |
-| Redis, Dragonfly, Valkey, KeyDB | `redis://:password@host:6379/0` |
-| MongoDB | `mongodb://user:pass@host:27017/wren` |
 | PostgreSQL | `postgres://user:pass@host/wren` |
 | MySQL, MariaDB | `mysql://user:pass@host/wren` |
+| MongoDB | `mongodb://user:pass@host:27017/wren` |
 | SQLite | `sqlite://wren.db` |
 
-Users, settings and the spam filter live in the same backend, so several wren instances can share one Redis or database.
+Redis, Dragonfly, Valkey or KeyDB can sit in front of it as a cache (`WREN_CACHE=redis://:password@host:6379/0`, `rediss://` for TLS). wren then reads messages, users and settings from the cache and only goes to the store on a miss. New mail, deletes and settings are written to both at once. Read, starred and moved flags go to the cache first and are marked dirty; a background task writes them to the store within a second and once more when wren stops. If the cache restarts without persistence, you lose at most the flag changes of that last second, because messages themselves are always written to the store. Give it a `maxmemory-policy` of `noeviction` or one of the `volatile-*` policies so it never evicts the dirty list.
+
+Several wren instances can share one store and one cache.
 
 ## Quick start
 
@@ -78,7 +81,7 @@ docker run -d --name wren \
 
 Open `http://your-server:8025`. On the first start wren prints a setup code to its log (`docker logs wren`). The wizard asks for it, so nobody else can claim your server before you do.
 
-With Redis next to it:
+With PostgreSQL and a Redis cache next to it:
 
 ```yaml
 services:
@@ -86,15 +89,23 @@ services:
     image: ghcr.io/vxnsin/wren
     ports: ["25:25", "587:587", "465:465", "8025:8025"]
     environment:
-      WREN_STORAGE: redis://redis:6379
+      WREN_STORAGE: postgres://wren:secret@db/wren
+      WREN_CACHE: redis://redis:6379
     volumes: [wren-data:/data]
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: wren
+      POSTGRES_PASSWORD: secret
+    volumes: [db:/var/lib/postgresql/data]
   redis:
     image: redis:7-alpine
 volumes:
   wren-data:
+  db:
 ```
 
-For Dragonfly, swap the image for `docker.dragonflydb.io/dragonflydb/dragonfly`. The URL stays the same.
+For Dragonfly, swap the Redis image for `docker.dragonflydb.io/dragonflydb/dragonfly`. The URL stays the same.
 
 ## Connecting your domain
 
@@ -129,6 +140,8 @@ Anything that can change while wren runs is set in the panel. Ports, storage and
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `WREN_STORAGE` | `maildir:./data` | storage URL, see the table above |
+| `WREN_CACHE` | off | Redis-compatible cache in front of the store |
+| `WREN_CACHE_TTL` | `3600` | seconds a cached message, user or setting stays |
 | `WREN_SMTP_LISTEN` | `0.0.0.0:2525` (`:25` in Docker) | incoming mail |
 | `WREN_SUBMISSION_LISTEN` | off (`:587` in Docker) | your clients, STARTTLS and login required |
 | `WREN_TLS_LISTEN` | off (`:465` in Docker) | your clients over TLS |
@@ -144,7 +157,7 @@ Anything that can change while wren runs is set in the panel. Ports, storage and
 cargo build --release
 ```
 
-That builds every backend. `cargo build --release --no-default-features` leaves out MongoDB and SQL for a smaller binary that still has Maildir and Redis.
+That builds every backend. `cargo build --release --no-default-features` leaves out MongoDB and SQL for a smaller binary that still has Maildir and the cache.
 
 ## License
 

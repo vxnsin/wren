@@ -40,6 +40,10 @@ pub struct Tls {
 pub struct Storage {
     pub url: String,
     pub prefix: String,
+    /// Optional Redis-compatible cache in front of `url`.
+    pub cache: String,
+    /// Seconds a cached message, user or setting stays.
+    pub cache_ttl: u64,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -95,7 +99,7 @@ impl Default for Smtp {
 
 impl Default for Storage {
     fn default() -> Self {
-        Self { url: "maildir:./data".into(), prefix: "wren:".into() }
+        Self { url: "maildir:./data".into(), prefix: "wren:".into(), cache: String::new(), cache_ttl: 3600 }
     }
 }
 
@@ -164,6 +168,12 @@ impl Config {
         }
         if let Some(v) = env("WREN_STORAGE_PREFIX") {
             self.storage.prefix = v;
+        }
+        if let Some(v) = env("WREN_CACHE") {
+            self.storage.cache = v;
+        }
+        if let Some(v) = env("WREN_CACHE_TTL") {
+            self.storage.cache_ttl = v.parse().map_err(|_| format!("WREN_CACHE_TTL must be a number of seconds, not '{v}'"))?;
         }
         if let Some(v) = env("WREN_QUEUE_DIR") {
             self.relay.queue_dir = v.into();

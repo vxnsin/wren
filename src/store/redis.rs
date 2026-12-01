@@ -6,11 +6,11 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;
 
-use super::{MailboxInfo, Summary, UserRecord};
+use super::Summary;
 use crate::wire::{Io, Wire};
 use crate::{Res, util};
 
-/// Own RESP2 client. Works with Redis, Dragonfly, Valkey and KeyDB.
+/// Own RESP2 client for the cache in front of the primary store. Works with Redis, Dragonfly, Valkey and KeyDB.
 pub struct Redis {
     host: String,
     port: u16,
@@ -26,7 +26,7 @@ pub struct Redis {
 enum Val {
     Nil,
     Str(Vec<u8>),
-    Int(i64),
+    Int,
     Arr(Vec<Val>),
 }
 
@@ -40,14 +40,6 @@ impl Val {
 
     fn text(self) -> Option<String> {
         self.bytes().map(|b| String::from_utf8_lossy(&b).into_owned())
-    }
-
-    fn int(&self) -> i64 {
-        match self {
-            Val::Int(i) => *i,
-            Val::Str(b) => String::from_utf8_lossy(b).parse().unwrap_or(0),
-            _ => 0,
-        }
     }
 
     fn arr(self) -> Vec<Val> {
@@ -87,7 +79,7 @@ fn read_val(w: &mut Wire) -> Pin<Box<dyn Future<Output = Res<Reply>> + Send + '_
         match *t {
             b'+' => Ok(Ok(Val::Str(rest.into_bytes()))),
             b'-' => Ok(Err(rest)),
-            b':' => Ok(Ok(Val::Int(rest.trim().parse()?))),
+            b':' => Ok(Ok(Val::Int)),
             b'_' => Ok(Ok(Val::Nil)),
             b'$' => {
                 let n: i64 = rest.trim().parse()?;
@@ -224,127 +216,92 @@ impl Redis {
         v.bytes().and_then(|b| serde_json::from_slice(&b).ok())
     }
 
-    pub async fn put(&self, s: &Summary, raw: &[u8]) -> Res<()> {
+    /// The cached summary and, when asked and cached, the raw message.
+    pub async fn msg(&self, id: &str, with_raw: bool) -> Res<(Option<Summary>, Option<Vec<u8>>)> {
+        let key = self.k(&format!("msg:{id}"));
+        let c = if with_raw { cmd(&[b"HMGET", &key, b"meta", b"raw"]) } else { cmd(&[b"HMGET", &key, b"meta"]) };
+        let mut v = self.one(c).await?.arr().into_iter();
+        Ok((v.next().and_then(Self::parse_meta), v.next().and_then(Val::bytes)))
+    }
+
+    pub async fn keep(&self, s: &Summary, raw: Option<&[u8]>, ttl: u64) -> Res<()> {
+        let key = self.k(&format!("msg:{}", s.id));
         let meta = serde_json::to_vec(s)?;
-        let score = util::id_millis(&s.id).to_string();
+        let mut set = cmd(&[b"HSET", &key, b"meta", &meta]);
+        if let Some(r) = raw {
+            set.push(b"raw".to_vec());
+            set.push(r.to_vec());
+        }
+        self.pipeline(vec![set, cmd(&[b"EXPIRE", &key, ttl.to_string().as_bytes()])]).await?;
+        Ok(())
+    }
+
+    /// Takes a flag change now and leaves it marked dirty until `clean` confirms the primary store has it.
+    pub async fn mark_dirty(&self, s: &Summary, ttl: u64) -> Res<()> {
+        let key = self.k(&format!("msg:{}", s.id));
+        let meta = serde_json::to_vec(s)?;
         self.pipeline(vec![
-            cmd(&[b"HSET", &self.k(&format!("msg:{}", s.id)), b"meta", &meta, b"raw", raw]),
-            cmd(&[b"ZADD", &self.k(&format!("box:{}", s.mailbox)), score.as_bytes(), s.id.as_bytes()]),
-            cmd(&[b"SADD", &self.k("mailboxes"), s.mailbox.as_bytes()]),
+            cmd(&[b"HSET", &key, b"meta", &meta]),
+            cmd(&[b"EXPIRE", &key, ttl.to_string().as_bytes()]),
+            cmd(&[b"HSET", &self.k(&format!("dirty:{}", s.mailbox)), s.id.as_bytes(), &meta]),
+            cmd(&[b"SADD", &self.k("dirty-boxes"), s.mailbox.as_bytes()]),
         ])
         .await?;
         Ok(())
     }
 
-    async fn metas(&self, ids: Vec<String>) -> Res<Vec<Summary>> {
-        let cmds = ids.iter().map(|id| cmd(&[b"HGET", &self.k(&format!("msg:{id}")), b"meta"])).collect();
-        Ok(self.pipeline(cmds).await?.into_iter().filter_map(Self::parse_meta).collect())
+    pub async fn dirty_boxes(&self) -> Res<Vec<String>> {
+        Ok(self.one(cmd(&[b"SMEMBERS", &self.k("dirty-boxes")])).await?.arr().into_iter().filter_map(Val::text).collect())
     }
 
-    pub async fn list(&self, mailbox: &str, category: Option<&str>, limit: usize, offset: usize) -> Res<Vec<Summary>> {
-        if limit == 0 {
-            return Ok(Vec::new());
+    /// Pending changes of one mailbox as (id, summary JSON).
+    pub async fn dirty(&self, mailbox: &str) -> Res<Vec<(String, Vec<u8>)>> {
+        let mut v = self.one(cmd(&[b"HGETALL", &self.k(&format!("dirty:{mailbox}"))])).await?.arr().into_iter();
+        let mut out = Vec::new();
+        while let (Some(id), Some(meta)) = (v.next().and_then(Val::text), v.next().and_then(Val::bytes)) {
+            out.push((id, meta));
         }
-        let (start, stop) = match category {
-            Some(_) => (0i64, -1i64),
-            None => (offset as i64, (offset + limit) as i64 - 1),
-        };
-        let ids: Vec<String> = self
-            .one(cmd(&[b"ZREVRANGE", &self.k(&format!("box:{mailbox}")), start.to_string().as_bytes(), stop.to_string().as_bytes()]))
-            .await?
-            .arr()
-            .into_iter()
-            .filter_map(Val::text)
-            .collect();
-        let metas = self.metas(ids).await?;
-        Ok(match category {
-            Some(c) => metas.into_iter().filter(|s| s.category == c).skip(offset).take(limit).collect(),
-            None => metas,
-        })
-    }
-
-    pub async fn get(&self, id: &str) -> Res<Option<(Summary, Vec<u8>)>> {
-        let mut v = self.one(cmd(&[b"HMGET", &self.k(&format!("msg:{id}")), b"meta", b"raw"])).await?.arr().into_iter();
-        let (Some(meta), Some(raw)) = (v.next().and_then(Self::parse_meta), v.next().and_then(Val::bytes)) else {
-            return Ok(None);
-        };
-        Ok(Some((meta, raw)))
-    }
-
-    pub async fn summary(&self, id: &str) -> Res<Option<Summary>> {
-        Ok(Self::parse_meta(self.one(cmd(&[b"HGET", &self.k(&format!("msg:{id}")), b"meta"])).await?))
-    }
-
-    pub async fn update(&self, s: &Summary) -> Res<()> {
-        if self.one(cmd(&[b"EXISTS", &self.k(&format!("msg:{}", s.id))])).await?.int() == 0 {
-            return Err("message not found".into());
-        }
-        self.one(cmd(&[b"HSET", &self.k(&format!("msg:{}", s.id)), b"meta", &serde_json::to_vec(s)?])).await?;
-        Ok(())
-    }
-
-    pub async fn delete(&self, id: &str) -> Res<bool> {
-        let Some(s) = self.summary(id).await? else { return Ok(false) };
-        self.pipeline(vec![
-            cmd(&[b"DEL", &self.k(&format!("msg:{id}"))]),
-            cmd(&[b"ZREM", &self.k(&format!("box:{}", s.mailbox)), id.as_bytes()]),
-        ])
-        .await?;
-        Ok(true)
-    }
-
-    pub async fn mailboxes(&self) -> Res<Vec<MailboxInfo>> {
-        let mut names: Vec<String> =
-            self.one(cmd(&[b"SMEMBERS", &self.k("mailboxes")])).await?.arr().into_iter().filter_map(Val::text).collect();
-        names.sort();
-        let cmds = names.iter().map(|n| cmd(&[b"ZCARD", &self.k(&format!("box:{n}"))])).collect();
-        let counts = self.pipeline(cmds).await?;
-        Ok(names.into_iter().zip(counts).map(|(address, c)| MailboxInfo { address, messages: c.int().max(0) as u64 }).collect())
-    }
-
-    pub async fn get_user(&self, address: &str) -> Res<Option<UserRecord>> {
-        match self.one(cmd(&[b"GET", &self.k(&format!("user:{address}"))])).await?.bytes() {
-            Some(b) => Ok(Some(serde_json::from_slice(&b)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn put_user(&self, u: &UserRecord) -> Res<()> {
-        self.pipeline(vec![
-            cmd(&[b"SET", &self.k(&format!("user:{}", u.address)), &serde_json::to_vec(u)?]),
-            cmd(&[b"SADD", &self.k("users"), u.address.as_bytes()]),
-        ])
-        .await?;
-        Ok(())
-    }
-
-    pub async fn delete_user(&self, address: &str) -> Res<bool> {
-        let r = self
-            .pipeline(vec![cmd(&[b"DEL", &self.k(&format!("user:{address}"))]), cmd(&[b"SREM", &self.k("users"), address.as_bytes()])])
-            .await?;
-        Ok(r.first().is_some_and(|v| v.int() > 0))
-    }
-
-    pub async fn users(&self) -> Res<Vec<UserRecord>> {
-        let names: Vec<String> = self.one(cmd(&[b"SMEMBERS", &self.k("users")])).await?.arr().into_iter().filter_map(Val::text).collect();
-        let cmds = names.iter().map(|n| cmd(&[b"GET", &self.k(&format!("user:{n}"))])).collect();
-        let mut out: Vec<UserRecord> =
-            self.pipeline(cmds).await?.into_iter().filter_map(|v| v.bytes().and_then(|b| serde_json::from_slice(&b).ok())).collect();
-        out.sort_by(|a, b| a.address.cmp(&b.address));
         Ok(out)
     }
 
-    pub async fn kv_get(&self, key: &str) -> Res<Option<String>> {
-        Ok(self.one(cmd(&[b"GET", &self.k(&format!("kv:{key}"))])).await?.text())
-    }
-
-    pub async fn kv_put(&self, key: &str, value: &str) -> Res<()> {
-        self.one(cmd(&[b"SET", &self.k(&format!("kv:{key}")), value.as_bytes()])).await?;
+    /// Clears a dirty entry unless it changed again since it was read.
+    pub async fn clean(&self, mailbox: &str, id: &str, meta: &[u8]) -> Res<()> {
+        const SCRIPT: &[u8] = b"if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then redis.call('HDEL', KEYS[1], ARGV[1]) end \
+            if redis.call('HLEN', KEYS[1]) == 0 then redis.call('SREM', KEYS[2], ARGV[3]) end return 0";
+        self.one(cmd(&[
+            b"EVAL",
+            SCRIPT,
+            b"2",
+            &self.k(&format!("dirty:{mailbox}")),
+            &self.k("dirty-boxes"),
+            id.as_bytes(),
+            meta,
+            mailbox.as_bytes(),
+        ]))
+        .await?;
         Ok(())
     }
 
-    pub async fn kv_del(&self, key: &str) -> Res<()> {
-        self.one(cmd(&[b"DEL", &self.k(&format!("kv:{key}"))])).await?;
+    pub async fn forget(&self, mailbox: &str, id: &str) -> Res<()> {
+        self.pipeline(vec![
+            cmd(&[b"DEL", &self.k(&format!("msg:{id}"))]),
+            cmd(&[b"HDEL", &self.k(&format!("dirty:{mailbox}")), id.as_bytes()]),
+        ])
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
+        Ok(self.one(cmd(&[b"GET", &self.k(key)])).await?.bytes())
+    }
+
+    pub async fn set(&self, key: &str, value: &[u8], ttl: u64) -> Res<()> {
+        self.one(cmd(&[b"SET", &self.k(key), value, b"EX", ttl.to_string().as_bytes()])).await?;
+        Ok(())
+    }
+
+    pub async fn del(&self, key: &str) -> Res<()> {
+        self.one(cmd(&[b"DEL", &self.k(key)])).await?;
         Ok(())
     }
 

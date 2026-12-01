@@ -94,7 +94,7 @@ pub async fn hash_blocking(password: String) -> Res<String> {
 
 impl App {
     pub async fn new(cfg: Config) -> Res<Arc<App>> {
-        let store = Store::open(&cfg.storage.url, &cfg.storage.prefix).await?;
+        let store = Store::from_config(&cfg.storage).await?;
         let settings = match store.kv_json::<Settings>("settings").await? {
             Some(mut s) => {
                 s.normalize();
