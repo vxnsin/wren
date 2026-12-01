@@ -87,6 +87,37 @@ function icon(name) {
   return svg;
 }
 
+// Fixed markup only, never user data.
+const BIRD = {
+  tail: '<path class="tail" d="M22 50 L6 14 Q5 10 9 11 L19 15 Q24 17 26 22 L32 40 Z" fill="url(#bg)"/>',
+  body: '<path d="M18 52 C18 36 32 26 48 28 C54 28.8 58 31 61 34 C62 22 70 16 78 18 C85 19.5 89 25 89 31 C89 46 78 66 52 68 C32 69.5 18 64 18 52 Z" fill="url(#bg)"/>',
+  beak: '<path d="M88 26 L99 29.5 L88 33 Z" fill="#f59e0b"/>',
+  eye: '<circle class="eye" cx="79" cy="26" r="3.2" fill="#1c1917"/>',
+  closed: '<path d="M75 26 q4 3.5 8 0" fill="none" stroke="#1c1917" stroke-width="2.4" stroke-linecap="round"/>',
+  wing: '<path d="M34 48 C42 40 54 40 62 46" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="3.5" stroke-linecap="round"/><path d="M38 56 C46 50 56 50 63 54" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="3.5" stroke-linecap="round"/>',
+  legs: '<path d="M44 68 L41 79 M56 67 L58 79 M36 79 H46 M53 79 H63" fill="none" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"/>',
+};
+const BIRDS = {
+  sit: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs,
+  sleep: BIRD.tail + BIRD.body + BIRD.beak + BIRD.closed + BIRD.wing + BIRD.legs +
+    '<g class="zz" fill="none" stroke="#a8a29e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M92 8h8l-8 9h8"/><path d="M104 -4h5l-5 6h5"/></g>',
+  search: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="glass" fill="none" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"><circle cx="104" cy="44" r="9" fill="rgba(255,255,255,.12)"/><path d="M97 51 L89 60"/></g>',
+  letter: BIRD.tail + BIRD.body + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="note"><rect x="84" y="27" width="24" height="16" rx="2.5" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2"/><path d="M85 29 L96 37 L107 29" fill="none" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/></g>' + BIRD.beak,
+  fly: '<g transform="rotate(-8 55 45)">' + BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye +
+    '<path class="flap" d="M40 40 C42 20 56 6 72 6 C64 16 60 28 58 40 Z" fill="#fbbf24"/></g>' +
+    '<path d="M2 70 h14 M8 80 h18" fill="none" stroke="#a8a29e" stroke-opacity=".5" stroke-width="2.4" stroke-linecap="round"/>',
+};
+
+function bird(kind) {
+  const wrap = document.createElement('span');
+  wrap.className = 'bird-art ' + kind;
+  wrap.innerHTML = '<svg viewBox="-2 -10 118 98" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">' +
+    '<stop offset="0" stop-color="#ea580c"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>' + (BIRDS[kind] || BIRDS.sit) + '</svg>';
+  return wrap;
+}
+
 function toast(msg, bad) {
   const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg);
   document.getElementById('toasts').append(t);
@@ -350,7 +381,9 @@ function renderShell() {
         h('button', { class: 'btn icon ghost menu', onclick: () => shell.classList.toggle('drawer') }, icon('menu')),
         h('div', { class: 'search' }, icon('search'), searchInput)),
       main));
-  shell.addEventListener('click', (e) => { if (e.target.closest('.nav a')) shell.classList.remove('drawer'); });
+  shell.addEventListener('click', (e) => {
+    if (e.target.closest('.nav a') || (!e.target.closest('.side') && !e.target.closest('.menu'))) shell.classList.remove('drawer');
+  });
   put(root, shell);
   drawNav();
   refreshCounts();
@@ -386,7 +419,7 @@ function showMail(category, id) {
 }
 
 function readerEmpty() {
-  put(readerEl, h('div', { class: 'empty', style: 'height:100%' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, 'Pick a message to read it.')));
+  put(readerEl, h('div', { class: 'empty', style: 'height:100%' }, bird('letter'), h('div', {}, 'Pick a message to read it.')));
 }
 
 async function loadList(reset) {
@@ -418,7 +451,7 @@ function drawList() {
       h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, m.spam_score.toFixed(1)) : null),
       h('span', { class: 'prev' }, m.preview));
   });
-  const empty = !items.length ? h('div', { class: 'empty' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, view.q ? 'Nothing matches your search.' : 'Nothing here.')) : null;
+  const empty = !items.length ? h('div', { class: 'empty' }, bird(view.q ? 'search' : c === 'inbox' ? 'sleep' : 'sit'), h('div', {}, view.q ? 'Nothing matches your search.' : c === 'inbox' ? 'All caught up.' : 'Nothing here.')) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
   put(listEl, head, ...items, empty, more);
 }
@@ -558,6 +591,7 @@ function reply(r, forward) {
 
 function compose(pre) {
   pre = pre || {};
+  if (shell) shell.classList.remove('drawer');
   const files = [];
   const to = h('input', { value: pre.to || '', placeholder: 'anna@example.org, ben@example.net' });
   const cc = h('input', { value: '' });
@@ -650,7 +684,7 @@ async function pageNewsletters() {
   page('Unsubscribe', 'Every mailing list that writes to you, by sender. Unsubscribing uses the one-click method when the sender offers it.',
     r.senders.length
       ? h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Sender'), h('th', {}, 'Latest'), h('th', {}, 'Mails'), h('th', {}, ''), h('th', {}, ''))), h('tbody', {}, rows)))
-      : h('div', { class: 'section empty' }, h('img', { src: '/favicon.svg', alt: '' }), 'No mailing lists yet.'));
+      : h('div', { class: 'section empty' }, bird('sit'), 'No mailing lists yet.'));
 }
 
 function chipEditor(list, placeholder, onChange) {
@@ -920,7 +954,7 @@ async function adminQueue() {
         h('td', { class: 'actions' },
           h('button', { class: 'btn small', onclick: async () => { await api('POST', 'admin/queue/' + it.id + '/retry'); toast('Retrying'); setTimeout(adminQueue, 1500); } }, 'Retry'), ' ',
           h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Drop this message?')) return; await api('DELETE', 'admin/queue/' + it.id); adminQueue(); } }, 'Drop')))))))
-      : h('div', { class: 'section empty' }, h('img', { src: '/favicon.svg', alt: '' }), 'The queue is empty.'));
+      : h('div', { class: 'section empty' }, bird('fly'), 'The queue is empty.'));
 }
 
 // ---------- boot ----------

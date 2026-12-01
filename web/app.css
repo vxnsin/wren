@@ -148,6 +148,26 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .badge.accent { background: var(--accent-soft); color: var(--accent-text); }
 .empty { display: grid; place-items: center; align-content: center; text-align: center; color: var(--muted); padding: 60px 20px; gap: 10px; }
 .empty img { width: 64px; opacity: .8; }
+.bird-art { display: block; width: 96px; }
+.bird-art svg { display: block; width: 100%; overflow: visible; }
+.bird-art svg > path, .bird-art svg > g { transform-box: fill-box; }
+.bird-art .tail { transform-box: fill-box; transform-origin: 90% 95%; animation: tail-flick 5s ease-in-out 1s infinite; }
+.bird-art .eye { transform-box: fill-box; transform-origin: center; animation: eye-blink 4.5s steps(1) infinite; }
+.bird-art.sleep svg { animation: breathe 3.2s ease-in-out infinite; transform-origin: 50% 100%; }
+.bird-art.sleep .zz { animation: zz 3.2s ease-in-out infinite; }
+.bird-art.fly svg { animation: glide 2.4s ease-in-out infinite; }
+.bird-art.fly .flap { transform-box: fill-box; transform-origin: 30% 100%; animation: flap .5s ease-in-out infinite alternate; }
+.bird-art.search .glass { transform-box: fill-box; transform-origin: 80% 80%; animation: peer 3s ease-in-out infinite; }
+.bird-art.letter svg { animation: bob 2.8s ease-in-out infinite; }
+@keyframes tail-flick { 0%, 85%, 100% { transform: rotate(0) } 90% { transform: rotate(-12deg) } 95% { transform: rotate(4deg) } }
+@keyframes eye-blink { 0%, 94% { transform: scaleY(1) } 95% { transform: scaleY(.1) } }
+@keyframes breathe { 50% { transform: scaleY(.97) } }
+@keyframes zz { 0% { opacity: 0; transform: translateY(4px) } 40%, 70% { opacity: 1 } 100% { opacity: 0; transform: translateY(-6px) } }
+@keyframes glide { 50% { transform: translateY(-5px) } }
+@keyframes flap { to { transform: scaleY(.55) } }
+@keyframes peer { 50% { transform: translate(-3px, 2px) rotate(-6deg) } }
+@keyframes bob { 50% { transform: translateY(-3px) } }
+@media (prefers-reduced-motion: reduce) { .bird-art *, .bird-art svg { animation: none !important; } }
 .more { display: block; margin: 12px auto; }
 
 .reader { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
@@ -202,7 +222,7 @@ td.actions { text-align: right; white-space: nowrap; }
 .segmented button.on { background: var(--panel); box-shadow: var(--shadow); font-weight: 600; }
 
 /* compose */
-.overlay { position: fixed; inset: 0; background: rgba(28, 25, 23, .35); display: grid; place-items: end center; z-index: 20; padding: 16px; animation: fade .15s; }
+.overlay { position: fixed; inset: 0; background: rgba(28, 25, 23, .35); display: grid; place-items: end center; z-index: 40; padding: 16px; animation: fade .15s; }
 .sheet { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; background: var(--panel); border-radius: 18px; box-shadow: 0 20px 60px rgba(0, 0, 0, .25); animation: rise .2s cubic-bezier(.2, .9, .3, 1.2); }
 .sheet header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .sheet header b { font-size: 15px; }
