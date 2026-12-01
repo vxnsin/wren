@@ -1,1 +1,247 @@
-// end-to-end tests follow with the API
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use wren::app::App;
+use wren::config::Config;
+use wren::smtp::{self, Kind};
+use wren::{api, util};
+
+struct Server {
+    app: Arc<App>,
+    smtp: String,
+    web: String,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn start() -> Server {
+    wren::tls::install_default_provider();
+    let dir = std::env::temp_dir().join(format!("wren-e2e-{}", util::new_id()));
+    let mut cfg = Config::default();
+    cfg.storage.url = format!("maildir:{}", dir.join("mail").display());
+    cfg.relay.queue_dir = dir.join("queue");
+    cfg.smtp.allow_insecure_auth = true;
+    cfg.seed.hostname = Some("mx.example.com".into());
+    cfg.seed.domains = vec!["example.com".into()];
+    cfg.seed.admin_email = Some("admin@example.com".into());
+    cfg.seed.admin_password = Some("correct horse".into());
+    let app = App::new(cfg).await.unwrap();
+    let mut s = app.settings();
+    s.spam.check_spf = false;
+    app.save_settings(s).await.unwrap();
+
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let smtp_addr = l.local_addr().unwrap().to_string();
+    tokio::spawn(smtp::serve(app.clone(), l, Kind::Mx, Arc::new(Semaphore::new(16))));
+    let w = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_addr = w.local_addr().unwrap().to_string();
+    tokio::spawn(api::serve(app.clone(), w));
+    Server { app, smtp: smtp_addr, web: web_addr, dir }
+}
+
+struct Conn {
+    r: BufReader<OwnedReadHalf>,
+    w: OwnedWriteHalf,
+}
+
+impl Conn {
+    async fn open(addr: &str) -> Conn {
+        let (r, w) = TcpStream::connect(addr).await.unwrap().into_split();
+        let mut c = Conn { r: BufReader::new(r), w };
+        c.expect(220).await;
+        c
+    }
+
+    async fn expect(&mut self, code: u16) -> String {
+        let mut all = String::new();
+        loop {
+            let mut line = String::new();
+            self.r.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(&code.to_string()), "expected {code}, got {line:?}");
+            all.push_str(&line);
+            if line.as_bytes().get(3) == Some(&b' ') {
+                return all;
+            }
+        }
+    }
+
+    async fn cmd(&mut self, line: &str, code: u16) -> String {
+        self.w.write_all(format!("{line}\r\n").as_bytes()).await.unwrap();
+        self.expect(code).await
+    }
+
+    async fn data(&mut self, body: &str) -> String {
+        self.cmd("DATA", 354).await;
+        self.w.write_all(body.as_bytes()).await.unwrap();
+        self.w.write_all(b"\r\n.\r\n").await.unwrap();
+        self.expect(250).await
+    }
+}
+
+async fn http(addr: &str, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> (u16, Value) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.unwrap();
+    let text = String::from_utf8_lossy(&resp);
+    let status: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let json_body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+    (status, serde_json::from_str(json_body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn receives_mail_for_local_users_only() {
+    let srv = start().await;
+    let mut c = Conn::open(&srv.smtp).await;
+    let ehlo = c.cmd("EHLO client.example.org", 250).await;
+    assert!(ehlo.contains("SIZE") && ehlo.contains("PIPELINING"));
+    c.cmd("MAIL FROM:<anna@example.org>", 250).await;
+    c.cmd("RCPT TO:<nobody@example.com>", 550).await;
+    c.cmd("RCPT TO:<someone@elsewhere.example>", 550).await;
+    c.cmd("RCPT TO:<Admin@Example.com>", 250).await;
+    c.data("From: Anna <anna@example.org>\r\nTo: admin@example.com\r\nSubject: Hello\r\nMessage-ID: <1@example.org>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\n\r\n..starts with a dot\r\nsecond line").await;
+    c.cmd("QUIT", 221).await;
+
+    let list = srv.app.store.all("admin@example.com", 10).await.unwrap();
+    assert_eq!(list.len(), 1);
+    let m = &list[0];
+    assert_eq!(m.subject, "Hello");
+    assert_eq!(m.from, "anna@example.org");
+    assert_eq!(m.category, "inbox");
+    let (_, raw) = srv.app.store.get(&m.id).await.unwrap().unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    assert!(raw.starts_with("Return-Path: <anna@example.org>\r\n"));
+    assert!(raw.contains("Received: from client.example.org"));
+    assert!(raw.contains("\r\n.starts with a dot\r\n"));
+}
+
+#[tokio::test]
+async fn sorts_newsletters_and_postmaster() {
+    let srv = start().await;
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO list.example.net", 250).await;
+    c.cmd("MAIL FROM:<news@list.example.net>", 250).await;
+    c.cmd("RCPT TO:<postmaster@example.com>", 250).await;
+    c.data("From: Shop <news@list.example.net>\r\nSubject: Our sale\r\nMessage-ID: <2@x>\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nList-Unsubscribe: <https://list.example.net/u?id=1>, <mailto:unsub@list.example.net>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\nBuy things").await;
+    let list = srv.app.store.all("admin@example.com", 10).await.unwrap();
+    assert_eq!(list.len(), 1, "postmaster goes to the first admin");
+    assert_eq!(list[0].category, "newsletters");
+    assert!(list[0].one_click);
+}
+
+#[tokio::test]
+async fn logged_in_users_can_relay() {
+    let srv = start().await;
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO laptop", 250).await;
+    c.cmd("AUTH PLAIN AGFkbWluQGV4YW1wbGUuY29tAHdyb25n", 535).await;
+    let plain = util::b64_encode(b"\0admin@example.com\0correct horse");
+    c.cmd(&format!("AUTH PLAIN {plain}"), 235).await;
+    c.cmd("MAIL FROM:<someone@not-ours.example>", 553).await;
+    c.cmd("MAIL FROM:<admin@example.com>", 250).await;
+    c.cmd("RCPT TO:<friend@remote.example>", 250).await;
+    c.data("From: admin@example.com\r\nTo: friend@remote.example\r\nSubject: Out\r\n\r\nhi").await;
+
+    let queue = srv.app.queue.list().await.unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].rcpts, vec!["friend@remote.example"]);
+    assert_eq!(queue[0].subject, "Out");
+    let sent = srv.app.store.list("admin@example.com", Some("sent"), 10, 0).await.unwrap();
+    assert_eq!(sent.len(), 1, "a copy lands in Sent");
+}
+
+#[tokio::test]
+async fn rejects_oversized_and_out_of_order() {
+    let srv = start().await;
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("MAIL FROM:<a@example.org>", 503).await;
+    c.cmd("EHLO x.example.org", 250).await;
+    c.cmd("RCPT TO:<admin@example.com>", 503).await;
+    c.cmd("MAIL FROM:<a@example.org> SIZE=999999999999", 552).await;
+    c.cmd("DATA", 503).await;
+    c.cmd("NOOP", 250).await;
+}
+
+#[tokio::test]
+async fn api_login_read_and_send() {
+    let srv = start().await;
+    let (status, setup) = http(&srv.web, "GET", "/api/setup", None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(setup["needs_setup"], false);
+    assert_eq!(http(&srv.web, "GET", "/api/me", None, None).await.0, 401);
+    let (status, _) = http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "nope" }))).await;
+    assert_eq!(status, 401);
+    let (status, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "correct horse" }))).await;
+    assert_eq!(status, 200);
+    let token = login["token"].as_str().unwrap().to_string();
+
+    let (status, me) = http(&srv.web, "GET", "/api/me", Some(&token), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(me["user"]["admin"], true);
+
+    let (status, sent) = http(
+        &srv.web,
+        "POST",
+        "/api/send",
+        Some(&token),
+        Some(json!({ "to": ["admin@example.com"], "subject": "Grüße", "text": "from the API", "attachments": [{ "filename": "a.txt", "content_type": "text/plain", "data": "aGVsbG8=" }] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{sent}");
+
+    let (_, inbox) = http(&srv.web, "GET", "/api/mailbox?category=inbox", Some(&token), None).await;
+    let msgs = inbox["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["subject"], "Grüße");
+    assert_eq!(msgs[0]["attachments"], 1);
+    let id = msgs[0]["id"].as_str().unwrap();
+
+    let (status, msg) = http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&token), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(msg["text"], "from the API");
+    assert_eq!(msg["attachments"][0]["filename"], "a.txt");
+
+    let (status, moved) = http(&srv.web, "PATCH", &format!("/api/messages/{id}"), Some(&token), Some(json!({ "category": "spam" }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(moved["category"], "spam");
+
+    let (status, overview) = http(&srv.web, "GET", "/api/admin/overview", Some(&token), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(overview["storage"], "maildir");
+
+    let (status, created) = http(
+        &srv.web,
+        "POST",
+        "/api/admin/users",
+        Some(&token),
+        Some(json!({ "address": "anna@example.com", "password": "long enough", "name": "Anna" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    let (_, anna) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "anna@example.com", "password": "long enough" }))).await;
+    let anna = anna["token"].as_str().unwrap();
+    assert_eq!(http(&srv.web, "GET", "/api/admin/overview", Some(anna), None).await.0, 403);
+    assert_eq!(http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(anna), None).await.0, 404, "other mailboxes stay hidden");
+
+    let (status, page) = http(&srv.web, "GET", "/", None, None).await;
+    assert_eq!(status, 200);
+    assert!(page.is_null(), "the panel is HTML, not JSON");
+}
