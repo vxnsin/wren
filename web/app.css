@@ -34,7 +34,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+html, body, #app { height: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 14px/1.5 "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -145,11 +145,11 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .item .flags { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
 .item .flags svg { width: 14px; height: 14px; }
 .star.on svg { fill: var(--accent-2); stroke: var(--accent-2); }
-.badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--sunken); color: var(--muted); }
+.badge { display: inline-flex; align-items: center; white-space: nowrap; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--sunken); color: var(--muted); }
 .badge.warn { background: var(--bad-soft); color: var(--bad); }
 .badge.good { background: var(--ok-soft); color: var(--ok); }
 .badge.accent { background: var(--accent-soft); color: var(--accent-text); }
-.empty { display: grid; place-items: center; text-align: center; color: var(--muted); padding: 60px 20px; gap: 10px; }
+.empty { display: grid; place-items: center; align-content: center; text-align: center; color: var(--muted); padding: 60px 20px; gap: 10px; }
 .empty img { width: 64px; opacity: .8; }
 .more { display: block; margin: 12px auto; }
 

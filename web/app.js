@@ -30,6 +30,10 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+function put(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));
+}
+
 const ICONS = {
   inbox: 'M3 13h5l2 3h4l2-3h5|M5.5 5h13l2.5 8v6H3v-6z',
   newsletters: 'M4 5h13v14H6a2 2 0 0 1-2-2z|M17 9h3v8a2 2 0 0 1-2 2|M8 9h5|M8 13h5|M8 16h3',
@@ -161,7 +165,7 @@ function signOut() {
 
 function authFrame(...content) {
   root.className = '';
-  root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+  put(root, h('div', { class: 'auth' }, h('div', { class: 'card' },
     h('div', { class: 'brand' }, h('img', { src: '/wordmark.svg', alt: 'wren', width: 220 })), ...content)));
 }
 
@@ -252,8 +256,8 @@ function renderSetup(info) {
       dnsInto(box, true);
     }
     root.className = '';
-    root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card', style: step === 3 ? 'width:min(720px,100%)' : '' },
-      h('div', { class: 'brand' }, h('img', { src: '/wordmark.svg', alt: 'wren', width: 200 })), steps, body)));
+    put(root, h('div', { class: 'auth' }, h('div', { class: 'card', style: step === 3 ? 'width:min(720px,100%)' : '' },
+      h('div', { class: 'brand' }, h('img', { src: step === 0 ? '/wordmark.svg' : '/logo.svg', alt: 'wren', width: 200 })), steps, body)));
   };
   draw();
 }
@@ -261,11 +265,11 @@ function renderSetup(info) {
 // ---------- DNS records ----------
 
 async function dnsInto(box, compact) {
-  box.replaceChildren(h('p', { class: 'muted' }, 'Checking DNS…'));
+  put(box, h('p', { class: 'muted' }, 'Checking DNS…'));
   try {
     const r = await api('GET', 'admin/dns');
-    if (!r.domains.length) { box.replaceChildren(h('p', { class: 'muted' }, 'Add a domain first.')); return; }
-    box.replaceChildren(...r.domains.map((d) => h('div', { class: compact ? '' : 'section' },
+    if (!r.domains.length) { put(box, h('p', { class: 'muted' }, 'Add a domain first.')); return; }
+    put(box, ...r.domains.map((d) => h('div', { class: compact ? '' : 'section' },
       h('h3', {}, d.domain, ' ', h('span', { class: 'badge ' + (d.records.every((x) => x.ok) ? 'good' : 'warn') }, d.records.filter((x) => x.ok).length + ' of ' + d.records.length + ' set')),
       d.records.map((rec) => h('div', { class: 'rec' },
         h('span', { class: 'st ' + (rec.ok ? 'ok' : 'no'), title: rec.ok ? 'found' : 'missing' }, icon(rec.ok ? 'check' : 'x')),
@@ -274,7 +278,7 @@ async function dnsInto(box, compact) {
           h('div', { class: 'row' }, h('span', { class: 'mono' }, rec.name), h('span', { class: 'muted', style: 'font-size:12.5px' }, rec.why)),
           copyBox(rec.value),
           rec.found && (Array.isArray(rec.found) ? rec.found.length : true) ? h('small', { class: 'muted' }, 'Found: ', Array.isArray(rec.found) ? rec.found.join(', ') : rec.found) : null))))));
-  } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } catch (e) { put(box, h('div', { class: 'error' }, e.message)); }
 }
 
 // ---------- shell ----------
@@ -308,7 +312,7 @@ function drawNav() {
       navLink('#/admin/spam', 'spam', 'Spam filter'), navLink('#/admin/webhooks', 'webhook', 'Webhooks'),
       navLink('#/admin/queue', 'queue', 'Queue'));
   }
-  nav.replaceChildren(...links.flat().filter(Boolean));
+  put(nav, ...links.flat().filter(Boolean));
   markNav();
 }
 
@@ -347,7 +351,7 @@ function renderShell() {
         h('div', { class: 'search' }, icon('search'), searchInput)),
       main));
   shell.addEventListener('click', (e) => { if (e.target.closest('.nav a')) shell.classList.remove('drawer'); });
-  root.replaceChildren(shell);
+  put(root, shell);
   drawNav();
   refreshCounts();
 }
@@ -375,14 +379,14 @@ function showMail(category, id) {
     listEl = h('section', { class: 'list' });
     readerEl = h('section', { class: 'reader' });
     mailEl = h('div', { class: 'mail' }, listEl, readerEl);
-    main.replaceChildren(mailEl);
+    put(main, mailEl);
     loadList(true);
   }
   if (id) openMessage(id); else { view.open = null; mailEl.classList.remove('reading'); readerEmpty(); highlight(); }
 }
 
 function readerEmpty() {
-  readerEl.replaceChildren(h('div', { class: 'empty', style: 'height:100%' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, 'Pick a message to read it.')));
+  put(readerEl, h('div', { class: 'empty', style: 'height:100%' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, 'Pick a message to read it.')));
 }
 
 async function loadList(reset) {
@@ -416,7 +420,7 @@ function drawList() {
   });
   const empty = !items.length ? h('div', { class: 'empty' }, h('img', { src: '/favicon.svg', alt: '' }), h('div', {}, view.q ? 'Nothing matches your search.' : 'Nothing here.')) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
-  listEl.replaceChildren(head, ...items, empty, more);
+  put(listEl, head, ...items, empty, more);
 }
 
 function highlight() {
@@ -440,12 +444,13 @@ function frameDoc(html, inline, images) {
 }
 
 async function openMessage(id) {
+  if (view.open !== id) view.images = false;
   view.open = id;
   highlight();
   mailEl.classList.add('reading');
-  readerEl.replaceChildren(h('div', { class: 'empty' }, 'Loading…'));
+  put(readerEl, h('div', { class: 'empty' }, 'Loading…'));
   let r;
-  try { r = await api('GET', 'messages/' + id); } catch (e) { readerEl.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+  try { r = await api('GET', 'messages/' + id); } catch (e) { put(readerEl, h('div', { class: 'empty' }, e.message)); return; }
   if (view.open !== id) return;
   const m = r.message;
   const listed = view.messages.find((x) => x.id === id);
@@ -497,7 +502,7 @@ async function openMessage(id) {
   const hd = r.headers || {};
   const files = (r.attachments || []).length ? h('div', { class: 'files' }, r.attachments.map((a) =>
     h('span', { class: 'file', onclick: () => download('messages/' + id + '/attachments/' + a.index, a.filename) }, icon('clip'), a.filename, h('span', { class: 'muted' }, fmtSize(a.size))))) : null;
-  readerEl.replaceChildren(bar, h('div', { class: 'scroll' },
+  put(readerEl, bar, h('div', { class: 'scroll' },
     h('h1', {}, m.subject || '(no subject)'),
     h('div', { class: 'sender' }, h('div', { class: 'avatar' }, initials(m.from_name || m.from)),
       h('div', { class: 'meta' }, h('div', {}, h('b', {}, m.from_name || m.from), ' ', m.from_name ? h('span', { class: 'muted' }, '<' + m.from + '>') : null),
@@ -564,7 +569,7 @@ function compose(pre) {
   const text = h('textarea', {}, (pre.text !== undefined ? sig + pre.text : sig));
   const chips = h('div', { class: 'chips' });
   const picker = h('input', { type: 'file', multiple: true, class: 'hide' });
-  const drawChips = () => chips.replaceChildren(...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
+  const drawChips = () => put(chips, ...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
     h('button', { type: 'button', title: 'Remove', onclick: () => { files.splice(i, 1); drawChips(); } }, icon('x')))));
   picker.addEventListener('change', () => {
     for (const f of picker.files) {
@@ -614,7 +619,7 @@ function compose(pre) {
 
 function page(title, lead, ...content) {
   if (mailEl) mailEl = null;
-  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null, ...content));
+  put(main, h('div', { class: 'page' }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null, ...content));
   main.scrollTop = 0;
 }
 
@@ -651,7 +656,7 @@ async function pageNewsletters() {
 function chipEditor(list, placeholder, onChange) {
   const box = h('div', {});
   const input = h('input', { placeholder });
-  const draw = () => box.replaceChildren(
+  const draw = () => put(box, 
     h('div', { class: 'chips', style: 'margin-bottom:10px' }, list.map((v, i) => h('span', { class: 'chip' }, v, h('button', { type: 'button', title: 'Remove', onclick: () => { list.splice(i, 1); draw(); onChange && onChange(); } }, icon('x'))))),
     h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v && !list.includes(v)) { list.push(v); input.value = ''; draw(); onChange && onChange(); } } },
       h('div', { class: 'grow' }, input), h('button', { class: 'btn', type: 'submit' }, icon('plus'), 'Add')));
@@ -687,7 +692,7 @@ async function pageSettings() {
 
   const allCats = () => ['inbox', 'newsletters', 'notifications', 'spam', 'sent', 'trash', ...p.categories];
   const rulesBox = h('div', {});
-  const drawRules = () => rulesBox.replaceChildren(
+  const drawRules = () => put(rulesBox, 
     ...p.rules.map((r, i) => h('div', { class: 'row', style: 'margin-bottom:8px' },
       h('select', { style: 'width:120px', onchange: (e) => { r.field = e.target.value; } }, ['from', 'to', 'subject'].map((f) => h('option', { value: f, selected: r.field === f }, f))),
       h('span', { class: 'muted' }, 'contains'),
@@ -706,7 +711,7 @@ async function pageSettings() {
     const tokenName = h('input', { placeholder: 'What is it for?' });
     const create = h('button', { class: 'btn' }, icon('key'), 'Create token');
     create.addEventListener('click', busy(create, async () => { const r = await api('POST', 'me/tokens', { name: tokenName.value || 'token' }); drawTokens(r.token); }));
-    tokensBox.replaceChildren(
+    put(tokensBox, 
       fresh ? h('div', { class: 'note accent', style: 'margin-bottom:12px' }, h('div', { class: 'grow' }, h('b', {}, 'Copy this token now, it is shown only once.'), copyBox(fresh))) : null,
       list.length ? h('table', {}, h('tbody', {}, list.map((t) => h('tr', {}, h('td', {}, t.name), h('td', { class: 'muted' }, fmtFull(t.created)),
         h('td', { class: 'actions' }, h('button', { class: 'btn small danger', onclick: async () => { await api('DELETE', 'me/tokens/' + t.id); drawTokens(); } }, 'Revoke')))))) : h('p', { class: 'muted' }, 'No tokens yet.'),
@@ -820,7 +825,7 @@ async function adminDelivery() {
   const hostBox = h('div', {});
   const seg = h('div', { class: 'segmented' });
   const drawMode = () => {
-    seg.replaceChildren(...modes.map(([v, t]) => h('button', { class: r.mode === v ? 'on' : '', onclick: () => { r.mode = v; drawMode(); } }, t)));
+    put(seg, ...modes.map(([v, t]) => h('button', { class: r.mode === v ? 'on' : '', onclick: () => { r.mode = v; drawMode(); } }, t)));
     desc.textContent = modes.find((m) => m[0] === r.mode)[2];
     hostBox.classList.toggle('hide', r.mode !== 'smarthost');
   };
@@ -836,7 +841,7 @@ async function adminDelivery() {
 
   const aliases = Object.entries(s.aliases || {}).map(([k, v]) => ({ k, v }));
   const aliasBox = h('div', {});
-  const drawAliases = () => aliasBox.replaceChildren(...aliases.map((a, i) => h('div', { class: 'row', style: 'margin-bottom:8px' },
+  const drawAliases = () => put(aliasBox, ...aliases.map((a, i) => h('div', { class: 'row', style: 'margin-bottom:8px' },
     h('div', { class: 'grow' }, h('input', { value: a.k, placeholder: 'info@example.com or @example.com', oninput: (e) => { a.k = e.target.value; } })),
     h('span', { class: 'muted' }, '→'),
     h('div', { class: 'grow' }, h('input', { value: a.v, placeholder: 'anna@example.com, ben@gmail.com', oninput: (e) => { a.v = e.target.value; } })),
@@ -884,7 +889,7 @@ async function adminWebhooks() {
   const events = ['message.received', 'message.sent', 'message.bounced', 'spam.detected'];
   const box = h('div', {});
   const randomSecret = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => b.toString(16).padStart(2, '0')).join('');
-  const draw = () => box.replaceChildren(...s.webhooks.map((w, i) => h('div', { class: 'section' },
+  const draw = () => put(box, ...s.webhooks.map((w, i) => h('div', { class: 'section' },
     h('div', { class: 'row' }, h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: w.enabled, onchange: (e) => { w.enabled = e.target.checked; } }), 'Active'), h('span', { class: 'grow' }),
       w.id ? h('button', { class: 'btn small', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', 'admin/webhooks/test', { id: w.id }); toast('Answered ' + r.status, r.status >= 300); } catch (er) { toast(er.message, true); } finally { b.disabled = false; } } }, 'Send test') : null,
       h('button', { class: 'btn small danger', onclick: () => { s.webhooks.splice(i, 1); draw(); } }, 'Remove')),
@@ -935,7 +940,7 @@ async function boot() {
       const s = await api('GET', 'setup');
       return s.needs_setup ? renderSetup(s) : renderLogin();
     } catch (e) {
-      root.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'error' }, 'wren is not reachable: ' + e.message))));
+      put(root, h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'error' }, 'wren is not reachable: ' + e.message))));
       return;
     }
   }

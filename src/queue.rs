@@ -205,6 +205,11 @@ async fn direct(app: &App, helo: &str, from: &str, rcpts: &[String], raw: &[u8])
                 continue;
             }
         };
+        if hosts == [domain.clone()] && dns::ips(app.dns, &domain).await.is_empty() {
+            let m = format!("{domain} has no mail server (no MX and no address record)");
+            out.extend(list.into_iter().map(|r| (r, Outcome::Perm(m.clone()))));
+            continue;
+        }
         let mut result: Option<Vec<Outcome>> = None;
         let mut last = String::from("no MX host answered");
         let mut perm = false;
