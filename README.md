@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A small mail server in Rust, with webmail, a setup wizard and an API.
+  Your own mail server, in one small binary.
 </p>
 
 <p align="center">
