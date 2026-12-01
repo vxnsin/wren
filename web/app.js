@@ -1278,12 +1278,34 @@ async function adminDomains() {
   const domains = s.domains.slice();
   const save = h('button', { class: 'btn primary' }, 'Save');
   const dnsBox = h('div', {});
-  save.addEventListener('click', busy(save, async () => { adminSettings.hostname = host.value.trim(); adminSettings.domains = domains; adminSettings.public_url = publicUrl.value.trim(); await saveAdminSettings(); dnsInto(dnsBox); }));
+  const bimiLogo = h('input', { value: s.bimi_logo || '', placeholder: 'https://example.com/bimi/logo.svg' });
+  const bimiCert = h('input', { value: s.bimi_certificate || '', placeholder: 'https://example.com/bimi/certificate.pem' });
+  save.addEventListener('click', busy(save, async () => {
+    Object.assign(adminSettings, { hostname: host.value.trim(), domains, public_url: publicUrl.value.trim(), bimi_logo: bimiLogo.value.trim(), bimi_certificate: bimiCert.value.trim() });
+    await saveAdminSettings(); dnsInto(dnsBox); drawDkim();
+  }));
+  const dkimBox = h('div', {});
+  const drawDkim = async () => {
+    let list = [];
+    try { list = await api('GET', 'admin/dkim'); } catch (e) { toast(e.message, true); }
+    put(dkimBox, list.map((d) => h('div', { class: 'row', style: 'padding:8px 0;border-bottom:1px solid var(--line)' },
+      h('b', { class: 'grow' }, d.domain),
+      h('span', { class: 'badge ' + (d.enabled ? 'good' : '') }, d.enabled ? 'signing' : d.exists ? 'off' : 'no key'),
+      d.exists
+        ? h('button', { class: 'btn small', onclick: async () => { await api('PATCH', 'admin/dkim/' + encodeURIComponent(d.domain), { enabled: !d.enabled }); drawDkim(); dnsInto(dnsBox); } }, d.enabled ? 'Turn off' : 'Turn on')
+        : h('button', { class: 'btn small primary', onclick: async (e) => { e.currentTarget.disabled = true; try { await api('POST', 'admin/dkim/' + encodeURIComponent(d.domain)); toast('Key created, add the new DNS record below'); } catch (er) { toast(er.message, true); } drawDkim(); dnsInto(dnsBox); } }, 'Create key'))));
+  };
+  drawDkim();
   page('Domains & DNS', 'The domains wren receives mail for, and the DNS records each one needs.',
     h('div', { class: 'section' },
       h('label', { class: 'field' }, h('span', {}, 'Host name of this server'), host, h('small', {}, 'Used in SMTP greetings and as the target of your MX records.')),
       h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')),
       h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show the profile pictures of your users.')), save),
+    h('div', { class: 'section' }, h('h3', {}, 'Signing (DKIM)'),
+      h('p', {}, 'Optional. Signs outgoing mail per domain so receivers can check it came from you, which keeps it out of spam folders. Create a key, then add the DNS record wren shows below.'), dkimBox),
+    h('div', { class: 'section' }, h('h3', {}, 'Logo in Gmail and Apple Mail (BIMI)'),
+      h('p', {}, 'Optional. Needs DKIM, DMARC set to quarantine or reject, an SVG Tiny PS logo and a mark certificate (VMC or CMC) from a certificate authority.'),
+      h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Logo URL'), bimiLogo), h('label', { class: 'field' }, h('span', {}, 'Certificate URL'), bimiCert)), h('button', { class: 'btn primary', onclick: () => save.click() }, 'Save')),
     h('div', { class: 'row', style: 'margin:22px 0 10px' }, h('h3', { style: 'margin:0' }, 'DNS records'), h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => dnsInto(dnsBox) }, icon('refresh'), 'Check again')),
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
     dnsBox);

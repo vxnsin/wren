@@ -242,7 +242,7 @@ async fn direct(app: &App, helo: &str, from: &str, rcpts: &[String], raw: &[u8])
 }
 
 async fn attempt(app: &Arc<App>, mut item: Item) -> Res<()> {
-    let raw = app.queue.raw(&item.id).await?;
+    let raw = crate::dkim::maybe_sign(app, app.queue.raw(&item.id).await?).await;
     let settings = app.settings();
     let helo = settings.hostname.clone();
     let outcomes: Vec<(String, Outcome)> = match settings.relay.mode {

@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod client;
 pub mod config;
 pub mod delivery;
+pub mod dkim;
 pub mod dns;
 pub mod httpc;
 pub mod imap;

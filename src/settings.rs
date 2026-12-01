@@ -22,6 +22,9 @@ pub struct Settings {
     pub webhooks: Vec<Webhook>,
     /// Where other servers reach this panel, e.g. https://mail.example.com; enables shared profile pictures.
     pub public_url: String,
+    /// Optional BIMI logo (SVG Tiny PS over HTTPS) and the mark certificate for it.
+    pub bimi_logo: String,
+    pub bimi_certificate: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -80,6 +83,8 @@ impl Default for Settings {
             spam: SpamSettings::default(),
             webhooks: Vec::new(),
             public_url: String::new(),
+            bimi_logo: String::new(),
+            bimi_certificate: String::new(),
         }
     }
 }

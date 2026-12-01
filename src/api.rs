@@ -1249,6 +1249,35 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             let n = accounts::sync_shared(app, Some(id)).await.map_err(|e| E(502, e.to_string()))?;
             ok(json!({ "fetched": n }))
         }
+        ("GET", ["dkim"]) => {
+            let mut out = Vec::new();
+            for d in app.settings().domains {
+                let k = crate::dkim::load(app, &d).await;
+                out.push(json!({ "domain": d, "enabled": k.as_ref().is_some_and(|k| k.enabled), "exists": k.is_some(),
+                    "record_name": k.as_ref().map(|k| crate::dkim::record_name(&d, k)), "record_value": k.as_ref().map(crate::dkim::record_value) }));
+            }
+            ok(json!(out))
+        }
+        ("POST", ["dkim", domain]) => {
+            let domain = domain.to_ascii_lowercase();
+            if !app.settings().is_local_domain(&domain) {
+                return Err(not_found());
+            }
+            let key = tokio::task::spawn_blocking(|| crate::dkim::generate("wren")).await.map_err(|e| E(500, e.to_string()))??;
+            crate::dkim::save(app, &domain, &key).await?;
+            ok(json!({ "record_name": crate::dkim::record_name(&domain, &key), "record_value": crate::dkim::record_value(&key) }))
+        }
+        ("PATCH", ["dkim", domain]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                enabled: bool,
+            }
+            let b: Body = parse(cx.body)?;
+            let mut k = crate::dkim::load(app, domain).await.ok_or_else(not_found)?;
+            k.enabled = b.enabled;
+            crate::dkim::save(app, domain, &k).await?;
+            ok(json!({ "enabled": k.enabled }))
+        }
         ("GET", ["queue"]) => ok(json!(app.queue.list().await?)),
         ("POST", ["queue", id, "retry"]) => {
             if app.queue.retry(id).await? {
@@ -1333,6 +1362,27 @@ async fn dns_check(app: &App, s: &Settings, domain: &str) -> Value {
         json!({ "type": "TXT", "name": format!("_dmarc.{domain}"), "value": format!("v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"),
           "ok": dmarc.is_some(), "found": dmarc, "why": "DMARC: what receivers should do with mail that fails SPF" }),
     ];
+    if let Some(k) = crate::dkim::load(app, domain).await.filter(|k| k.enabled) {
+        let name = crate::dkim::record_name(domain, &k);
+        let found = dns::txt(app.dns, &name)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.replace(' ', "").contains(&format!("p={}", k.public)));
+        records.push(json!({ "type": "TXT", "name": name, "value": crate::dkim::record_value(&k), "ok": found.is_some(),
+          "found": found.map(|_| "the key matches"), "why": "DKIM: lets receivers check that mail from this domain really comes from wren" }));
+    }
+    if !s.bimi_logo.is_empty() {
+        let name = format!("default._bimi.{domain}");
+        let value = if s.bimi_certificate.is_empty() {
+            format!("v=BIMI1; l={}", s.bimi_logo)
+        } else {
+            format!("v=BIMI1; l={}; a={}", s.bimi_logo, s.bimi_certificate)
+        };
+        let found = dns::txt(app.dns, &name).await.unwrap_or_default().into_iter().find(|t| t.to_ascii_uppercase().starts_with("V=BIMI1"));
+        records.push(json!({ "type": "TXT", "name": name, "value": value, "ok": found.is_some(), "found": found, "optional": true,
+          "why": "optional, BIMI: Gmail and Apple Mail show this logo, with a mark certificate and DMARC set to quarantine or reject" }));
+    }
     if !s.public_url.is_empty() {
         let found = dns::txt(app.dns, &format!("_wren.{domain}"))
             .await
