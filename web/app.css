@@ -307,3 +307,7 @@ body.page-drop::after {
 .rcpts .rcpt.bad { background: var(--bad-soft); color: var(--bad); }
 .rcpts .rcpt button { color: inherit; opacity: .7; }
 .rcpts .rcpt-input { flex: 1; min-width: 140px; height: 28px !important; border: 0 !important; padding: 0 4px !important; background: transparent !important; box-shadow: none !important; }
+
+.toast { display: flex; align-items: center; gap: 14px; }
+.toast-action { border: 0; background: transparent; color: var(--accent-2); font-weight: 700; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.toast-action:hover { background: rgba(255, 255, 255, .12); }

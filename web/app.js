@@ -172,10 +172,21 @@ function bird(kind) {
   return wrap;
 }
 
-function toast(msg, bad) {
-  const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg);
+/// `action` = { label, run, ms } adds a button, e.g. Undo.
+function toast(msg, bad, action) {
+  const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, h('span', {}, msg),
+    action ? h('button', { class: 'toast-action', onclick: () => { t.remove(); action.run(); } }, action.label) : null);
   document.getElementById('toasts').append(t);
-  setTimeout(() => t.remove(), bad ? 6000 : 3200);
+  setTimeout(() => t.remove(), action ? action.ms || 7000 : bad ? 6000 : 3200);
+  return t;
+}
+
+function undoable(msg, undo) {
+  toast(msg, false, { label: 'Undo', run: async () => {
+    try { await undo(); toast('Undone'); } catch (e) { toast(e.message, true); }
+    loadList(true);
+    refreshCounts();
+  } });
 }
 
 async function api(method, path, body) {
@@ -579,7 +590,10 @@ async function openMessage(id) {
     h('button', { class: 'btn small icon', title: 'Download .eml', onclick: () => download('messages/' + id + '/raw', id + '.eml') }, icon('download')),
     h('button', { class: 'btn small icon danger', title: m.category === 'trash' ? 'Delete for good' : 'Move to trash', onclick: async () => {
       if (m.category === 'trash' && !confirm('Delete this message for good?')) return;
-      await api('DELETE', 'messages/' + id); toast(m.category === 'trash' ? 'Deleted' : 'Moved to trash');
+      const from = m.category;
+      await api('DELETE', 'messages/' + id);
+      if (from === 'trash') toast('Deleted');
+      else undoable('Moved to trash', () => api('PATCH', 'messages/' + id, { category: from }));
       location.hash = mailHref(view.category); loadList(true); refreshCounts();
     } }, icon('trash')));
 
@@ -619,10 +633,12 @@ async function openMessage(id) {
 
 async function patch(m, change) {
   try {
+    const before = {};
+    for (const k of Object.keys(change)) before[k] = m[k];
     const updated = await api('PATCH', 'messages/' + m.id, change);
     Object.assign(m, updated);
     if (change.category && change.category !== view.category) {
-      toast('Moved to ' + label(change.category));
+      undoable('Moved to ' + label(change.category), () => api('PATCH', 'messages/' + m.id, before));
       location.hash = mailHref(view.category);
       loadList(true);
     } else {
@@ -727,7 +743,19 @@ function compose(pre) {
     if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
     if (fromSelect.value) body.account = fromSelect.value;
     if (!body.to.length && !body.cc.length && !body.bcc.length) throw new Error('Add a recipient');
-    await api('POST', 'send', body);
+    // Hold the message for a few seconds so Undo can bring the window back unchanged.
+    overlay.style.display = 'none';
+    let cancelled = false;
+    const pending = toast('Sending…', false, { label: 'Undo', ms: 6000, run: () => { cancelled = true; overlay.style.display = ''; text.focus(); } });
+    await new Promise((res) => setTimeout(res, 6000));
+    if (cancelled) return;
+    pending.remove();
+    try {
+      await api('POST', 'send', body);
+    } catch (e) {
+      overlay.style.display = '';
+      throw e;
+    }
     toast('Sent');
     close();
     if (view.category === 'sent') loadList(true);
@@ -839,7 +867,7 @@ async function pageNewsletters() {
     p.blocked = on ? [...(p.blocked || []), sender] : (p.blocked || []).filter((b) => b.toLowerCase() !== sender);
     const res = await api('PUT', 'me/prefs', p);
     me.prefs = res.prefs;
-    toast(on ? 'Blocked, their mail goes to Trash' : 'Unblocked');
+    toast(on ? 'Blocked, their mail goes to Trash' : 'Unblocked', false, { label: 'Undo', run: () => toggleBlock(sender, !on) });
     pageNewsletters();
   };
   const rows = r.senders.map((s) => h('tr', {},
