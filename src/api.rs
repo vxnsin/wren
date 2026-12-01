@@ -153,10 +153,19 @@ impl Caller {
         self.admin || self.address.as_deref() == Some(mailbox)
     }
 
-    fn mailbox(&self, cx: &Cx) -> Result<String, E> {
+    /// Own mailbox, any for admins, plus shared accounts this caller is a member of.
+    async fn allowed(&self, app: &App, mailbox: &str) -> bool {
+        if self.can(mailbox) {
+            return true;
+        }
+        let Some(me) = &self.address else { return false };
+        accounts::load_shared(app).await.is_ok_and(|l| l.iter().any(|s| s.account.email == mailbox && s.allows(me)))
+    }
+
+    async fn mailbox(&self, cx: &Cx<'_>) -> Result<String, E> {
         if let Some(m) = cx.q("mailbox") {
             let m = m.to_ascii_lowercase();
-            if self.can(&m) {
+            if self.allowed(cx.app, &m).await {
                 return Ok(m);
             }
             return Err(E(403, "not your mailbox".into()));
@@ -243,7 +252,7 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
         }
         ("GET", ["mailbox"]) => list_mailbox(cx, &c).await,
         ("GET", ["mailbox", "wait"]) => {
-            let mb = c.mailbox(cx)?;
+            let mb = c.mailbox(cx).await?;
             let since: Option<u64> = cx.q("since").and_then(|v| v.parse().ok());
             let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
             loop {
@@ -260,7 +269,7 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
             }
         }
         ("GET", ["mailbox", "counts"]) => {
-            let mb = c.mailbox(cx)?;
+            let mb = c.mailbox(cx).await?;
             ok(counts(app, &mb).await?)
         }
         ("GET", ["messages", id]) => read_message(cx, &c, id).await,
@@ -301,6 +310,16 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
             }
         }
         ("POST", ["send"]) => send(cx, &c).await,
+        ("GET", ["shared"]) => {
+            let own = c.address.clone().unwrap_or_default();
+            let list: Vec<Value> = accounts::load_shared(app)
+                .await?
+                .iter()
+                .filter(|s| c.admin || s.allows(&own))
+                .map(|s| json!({ "id": s.account.id, "email": s.account.email, "provider": s.account.provider }))
+                .collect();
+            ok(json!(list))
+        }
         ("GET", ["me", "accounts"]) => {
             let own = c.address.clone().ok_or_else(|| bad("no account"))?;
             let list: Vec<_> = accounts::load(app, &own).await?.iter().map(|a| a.public()).collect();
@@ -485,7 +504,7 @@ async fn save_prefs(cx: &Cx<'_>, c: &Caller) -> R {
 
 async fn owned(cx: &Cx<'_>, c: &Caller, id: &str) -> Result<(Summary, Vec<u8>), E> {
     let (s, raw) = cx.app.store.get(id).await?.ok_or_else(not_found)?;
-    if !c.can(&s.mailbox) {
+    if !c.allowed(cx.app, &s.mailbox).await {
         return Err(not_found());
     }
     Ok((s, raw))
@@ -511,7 +530,7 @@ async fn counts(app: &App, mailbox: &str) -> Result<Value, E> {
 }
 
 async fn list_mailbox(cx: &Cx<'_>, c: &Caller) -> R {
-    let mb = c.mailbox(cx)?;
+    let mb = c.mailbox(cx).await?;
     let limit: usize = cx.q("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 500);
     let offset: usize = cx.q("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
     let category = cx.q("category");
@@ -668,15 +687,22 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     let app = cx.app;
     let b: SendBody = parse(cx.body)?;
     let s = app.settings();
-    let external = match (&b.account, &c.address) {
-        (Some(id), Some(own)) => {
-            Some(accounts::load(app, own).await?.into_iter().find(|a| &a.id == id).ok_or_else(|| bad("unknown account"))?)
-        }
+    // (account, mailbox that keeps the Sent copy)
+    let external: Option<(accounts::Account, String)> = match (&b.account, &c.address) {
+        (Some(id), Some(own)) => match accounts::load(app, own).await?.into_iter().find(|a| &a.id == id) {
+            Some(a) => Some((a, own.clone())),
+            None => {
+                let shared = accounts::load_shared(app).await?;
+                let s = shared.into_iter().find(|s| &s.account.id == id && s.allows(own)).ok_or_else(|| bad("unknown account"))?;
+                let mailbox = s.account.email.clone();
+                Some((s.account, mailbox))
+            }
+        },
         (Some(_), None) => return Err(bad("this token has no accounts")),
         _ => None,
     };
     let from = match (&external, &b.from, &c.address) {
-        (Some(acc), _, _) => acc.email.clone(),
+        (Some((acc, _)), _, _) => acc.email.clone(),
         (None, Some(f), Some(own)) if !c.admin && f.trim().to_ascii_lowercase() != *own => {
             return Err(E(403, "you can only send as your own address".into()));
         }
@@ -724,11 +750,11 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     if raw.len() > s.max_message_bytes() {
         return Err(E(413, "message too big".into()));
     }
-    if let (Some(acc), Some(own)) = (&external, &c.address) {
+    if let Some((acc, sent_box)) = &external {
         accounts::send(acc, &s.hostname, &rcpts, &raw).await.map_err(|e| E(502, e.to_string()))?;
         let mut copy = format!("X-Wren-Account: {}\r\n", acc.email).into_bytes();
         copy.extend_from_slice(&raw);
-        let stored = delivery::store_local(app, own, &copy, &crate::spam::Verdict::default(), Some("sent")).await?;
+        let stored = delivery::store_local(app, sent_box, &copy, &crate::spam::Verdict::default(), Some("sent")).await?;
         crate::info!("api: <{from}> sent through {} to {} recipient(s)", acc.smtp_host, rcpts.len());
         return ok(json!({ "id": stored.id, "recipients": rcpts.len() }));
     }
@@ -744,24 +770,27 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     }
 }
 
-async fn add_account(cx: &Cx<'_>, c: &Caller) -> R {
-    #[derive(Deserialize)]
-    struct Body {
-        provider: String,
-        email: String,
-        #[serde(default)]
-        username: String,
-        password: String,
-        imap_host: Option<String>,
-        imap_port: Option<u16>,
-        imap_security: Option<String>,
-        smtp_host: Option<String>,
-        smtp_port: Option<u16>,
-        smtp_security: Option<String>,
-    }
-    let app = cx.app;
-    let own = c.address.clone().ok_or_else(|| bad("no account"))?;
-    let b: Body = parse(cx.body)?;
+#[derive(Deserialize)]
+struct AccountBody {
+    provider: String,
+    email: String,
+    #[serde(default)]
+    username: String,
+    password: String,
+    imap_host: Option<String>,
+    imap_port: Option<u16>,
+    imap_security: Option<String>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    smtp_security: Option<String>,
+    #[serde(default)]
+    members: Vec<String>,
+    #[serde(default)]
+    everyone: bool,
+}
+
+/// Builds the account from the form and checks that the login works.
+async fn build_account(b: &AccountBody) -> Result<accounts::Account, E> {
     let email = b.email.trim().to_ascii_lowercase();
     if !util::valid_address(&email) {
         return Err(bad("that is not an email address"));
@@ -772,9 +801,9 @@ async fn add_account(cx: &Cx<'_>, c: &Caller) -> R {
     let mut acc = accounts::Account {
         id: util::new_id(),
         provider: b.provider.clone(),
-        email: email.clone(),
+        email,
         username: clean_line(&b.username)?.to_string(),
-        password: b.password,
+        password: b.password.clone(),
         enabled: true,
         ..Default::default()
     };
@@ -792,17 +821,52 @@ async fn add_account(cx: &Cx<'_>, c: &Caller) -> R {
             }
             acc.imap_port = b.imap_port.unwrap_or(993);
             acc.smtp_port = b.smtp_port.unwrap_or(465);
-            acc.imap_security = b.imap_security.unwrap_or_else(|| "tls".into());
-            acc.smtp_security = b.smtp_security.unwrap_or_else(|| "tls".into());
+            acc.imap_security = b.imap_security.clone().unwrap_or_else(|| "tls".into());
+            acc.smtp_security = b.smtp_security.clone().unwrap_or_else(|| "tls".into());
             acc.verify = true;
         }
     }
-    let mut list = accounts::load(app, &own).await?;
-    if list.iter().any(|a| a.email == email) {
-        return Err(E(409, "that account is connected already".into()));
-    }
     let imap = acc.connect().await.map_err(|e| bad(format!("could not log in to {}: {e}", acc.imap_host)))?;
     imap.logout().await;
+    Ok(acc)
+}
+
+fn members(list: &[String]) -> Result<Vec<String>, E> {
+    let mut out: Vec<String> = list.iter().map(|m| m.trim().to_ascii_lowercase()).filter(|m| !m.is_empty()).collect();
+    if let Some(m) = out.iter().find(|m| !util::valid_address(m)) {
+        return Err(bad(format!("'{m}' is not an address")));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+async fn add_shared(cx: &Cx<'_>) -> R {
+    let app = cx.app;
+    let b: AccountBody = parse(cx.body)?;
+    let mut list = accounts::load_shared(app).await?;
+    if list.iter().any(|s| s.account.email == b.email.trim().to_ascii_lowercase()) {
+        return Err(E(409, "that account is shared already".into()));
+    }
+    let shared = accounts::Shared { account: build_account(&b).await?, members: members(&b.members)?, everyone: b.everyone };
+    list.push(shared.clone());
+    accounts::save_shared(app, &list).await?;
+    let (app2, id) = (app.clone(), shared.account.id.clone());
+    tokio::spawn(async move {
+        let _ = accounts::sync_shared(&app2, Some(&id)).await;
+    });
+    ok(json!(shared.public()))
+}
+
+async fn add_account(cx: &Cx<'_>, c: &Caller) -> R {
+    let app = cx.app;
+    let own = c.address.clone().ok_or_else(|| bad("no account"))?;
+    let b: AccountBody = parse(cx.body)?;
+    let mut list = accounts::load(app, &own).await?;
+    if list.iter().any(|a| a.email == b.email.trim().to_ascii_lowercase()) {
+        return Err(E(409, "that account is connected already".into()));
+    }
+    let acc = build_account(&b).await?;
     list.push(acc.clone());
     accounts::save(app, &own, &list).await?;
     let app2 = app.clone();
@@ -835,7 +899,7 @@ fn unsub_targets(header: &str) -> Unsub {
 }
 
 async fn newsletters(cx: &Cx<'_>, c: &Caller) -> R {
-    let mb = c.mailbox(cx)?;
+    let mb = c.mailbox(cx).await?;
     let prefs = cx.app.prefs(&mb).await;
     let all = cx.app.store.all(&mb, 20_000).await?;
     let mut groups: BTreeMap<String, Value> = BTreeMap::new();
@@ -1057,6 +1121,44 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             }
             app.drop_sessions_of(addr);
             if app.store.delete_user(addr).await? { ok(json!({ "ok": true })) } else { Err(not_found()) }
+        }
+        ("GET", ["shared"]) => {
+            let list: Vec<_> = accounts::load_shared(app).await?.iter().map(|s| s.public()).collect();
+            ok(json!(list))
+        }
+        ("POST", ["shared"]) => add_shared(cx).await,
+        ("PATCH", ["shared", id]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                members: Option<Vec<String>>,
+                everyone: Option<bool>,
+            }
+            let b: Body = parse(cx.body)?;
+            let mut list = accounts::load_shared(app).await?;
+            let s = list.iter_mut().find(|s| s.account.id == *id).ok_or_else(not_found)?;
+            if let Some(m) = b.members {
+                s.members = members(&m)?;
+            }
+            if let Some(e) = b.everyone {
+                s.everyone = e;
+            }
+            let out = s.public();
+            accounts::save_shared(app, &list).await?;
+            ok(json!(out))
+        }
+        ("DELETE", ["shared", id]) => {
+            let mut list = accounts::load_shared(app).await?;
+            let before = list.len();
+            list.retain(|s| s.account.id != *id);
+            if list.len() == before {
+                return Err(not_found());
+            }
+            accounts::save_shared(app, &list).await?;
+            ok(json!({ "ok": true }))
+        }
+        ("POST", ["shared", id, "sync"]) => {
+            let n = accounts::sync_shared(app, Some(id)).await.map_err(|e| E(502, e.to_string()))?;
+            ok(json!({ "fetched": n }))
         }
         ("GET", ["queue"]) => ok(json!(app.queue.list().await?)),
         ("POST", ["queue", id, "retry"]) => {

@@ -245,3 +245,45 @@ async fn api_login_read_and_send() {
     assert_eq!(status, 200);
     assert!(page.is_null(), "the panel is HTML, not JSON");
 }
+
+#[tokio::test]
+async fn shared_mailboxes_follow_membership() {
+    let srv = start().await;
+    let (_, admin) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "correct horse" }))).await;
+    let admin = admin["token"].as_str().unwrap().to_string();
+    for (who, pw) in [("anna@example.com", "long enough"), ("ben@example.com", "long enough")] {
+        let (status, _) = http(&srv.web, "POST", "/api/admin/users", Some(&admin), Some(json!({ "address": who, "password": pw }))).await;
+        assert_eq!(status, 200);
+    }
+    let shared = wren::accounts::Shared {
+        account: wren::accounts::Account { id: util::new_id(), email: "team@gmail.example".into(), enabled: true, ..Default::default() },
+        members: vec!["anna@example.com".into()],
+        everyone: false,
+    };
+    wren::accounts::save_shared(&srv.app, &[shared]).await.unwrap();
+    let raw = b"From: client@example.org\r\nSubject: Order 7\r\n\r\nhello team\r\n";
+    wren::delivery::store_local(&srv.app, "team@gmail.example", raw, &wren::spam::Verdict::default(), None).await.unwrap();
+
+    let login = |who: &'static str| {
+        let web = srv.web.clone();
+        async move {
+            let (_, r) = http(&web, "POST", "/api/login", None, Some(json!({ "address": who, "password": "long enough" }))).await;
+            r["token"].as_str().unwrap().to_string()
+        }
+    };
+    let anna = login("anna@example.com").await;
+    let ben = login("ben@example.com").await;
+
+    let (_, list) = http(&srv.web, "GET", "/api/shared", Some(&anna), None).await;
+    assert_eq!(list[0]["email"], "team@gmail.example");
+    let (_, list) = http(&srv.web, "GET", "/api/shared", Some(&ben), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    let (status, inbox) = http(&srv.web, "GET", "/api/mailbox?mailbox=team%40gmail.example&category=inbox", Some(&anna), None).await;
+    assert_eq!(status, 200);
+    let id = inbox["messages"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&anna), None).await.0, 200);
+    assert_eq!(http(&srv.web, "GET", "/api/mailbox?mailbox=team%40gmail.example", Some(&ben), None).await.0, 403);
+    assert_eq!(http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&ben), None).await.0, 404);
+}

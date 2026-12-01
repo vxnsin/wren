@@ -343,9 +343,15 @@ async function dnsInto(box, compact) {
 
 let shell, nav, main, searchInput;
 
-function navLink(href, ic, text, count) {
+function navLink(href, ic, text, count, key) {
   const n = count && count.unread ? h('span', { class: 'n unread' }, count.unread) : count && count.total ? h('span', { class: 'n' }, count.total) : null;
-  return h('a', { href, 'data-href': href }, icon(ic), h('span', {}, text), n);
+  return h('a', { href, 'data-href': key || href }, icon(ic), h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, text), n);
+}
+
+/// Mail links point into a shared mailbox while one is open.
+function mailHref(cat, id) {
+  const base = view.mailbox ? '#/box/' + encodeURIComponent(view.mailbox) + '/' : '#/mail/';
+  return base + encodeURIComponent(cat) + (id ? '/' + id : '');
 }
 
 function drawNav() {
@@ -359,6 +365,8 @@ function drawNav() {
     builtin.map((c) => navLink('#/mail/' + c, iconFor(c), label(c), countFor(c))),
     custom.length ? h('h6', {}, 'Categories') : null,
     custom.map((c) => navLink('#/mail/' + encodeURIComponent(c), 'tag', c, counts[c])),
+    (me.shared || []).length ? h('h6', {}, 'Shared') : null,
+    (me.shared || []).map((s) => navLink('#/box/' + encodeURIComponent(s.email) + '/inbox', 'users', s.email, null, '#/box/' + encodeURIComponent(s.email))),
     h('h6', {}, 'Tools'),
     navLink('#/newsletters', 'unsub', 'Unsubscribe'),
     navLink('#/settings', 'settings', 'Settings'),
@@ -368,7 +376,7 @@ function drawNav() {
       navLink('#/admin/overview', 'overview', 'Overview'), navLink('#/admin/users', 'users', 'Accounts'),
       navLink('#/admin/domains', 'globe', 'Domains & DNS'), navLink('#/admin/delivery', 'relay', 'Delivery'),
       navLink('#/admin/spam', 'spam', 'Spam filter'), navLink('#/admin/webhooks', 'webhook', 'Webhooks'),
-      navLink('#/admin/queue', 'queue', 'Queue'));
+      navLink('#/admin/shared', 'users', 'Shared accounts'), navLink('#/admin/queue', 'queue', 'Queue'));
   }
   put(nav, ...links.flat().filter(Boolean));
   markNav();
@@ -422,7 +430,8 @@ function route() {
   if (!me) return;
   const parts = (location.hash.slice(1) || '/mail/inbox').split('/').filter(Boolean).map(decodeURIComponent);
   markNav();
-  if (parts[0] === 'mail') return showMail(parts[1] || 'inbox', parts[2]);
+  if (parts[0] === 'mail') return showMail(parts[1] || 'inbox', parts[2], null);
+  if (parts[0] === 'box' && parts[1]) return showMail(parts[2] || 'inbox', parts[3], parts[1].toLowerCase());
   if (parts[0] === 'newsletters') return pageNewsletters();
   if (parts[0] === 'settings') return pageSettings();
   if (parts[0] === 'admin' && me.user.admin) return pageAdmin(parts[1] || 'overview');
@@ -433,11 +442,14 @@ function route() {
 
 let listEl, readerEl, mailEl;
 
-function showMail(category, id) {
+function showMail(category, id, mailbox) {
   if (!me.user.address) { location.hash = '#/admin/overview'; return; }
-  const fresh = !mailEl || !main.contains(mailEl) || view.category !== category;
+  const boxChanged = (view.mailbox || null) !== (mailbox || null);
+  const fresh = !mailEl || !main.contains(mailEl) || view.category !== category || boxChanged;
   if (fresh) {
     view.category = category;
+    view.mailbox = mailbox || null;
+    if (boxChanged) live();
     listEl = h('section', { class: 'list' });
     readerEl = h('section', { class: 'reader' });
     mailEl = h('div', { class: 'mail' }, listEl, readerEl);
@@ -457,6 +469,7 @@ async function loadList(reset) {
   view.loading = true;
   const params = new URLSearchParams({ category: view.category, limit: 50, offset: view.offset });
   if (view.q) params.set('q', view.q);
+  if (view.mailbox) params.set('mailbox', view.mailbox);
   try {
     const r = await api('GET', 'mailbox?' + params);
     view.messages = reset ? r.messages : view.messages.concat(r.messages);
@@ -468,12 +481,15 @@ async function loadList(reset) {
 
 function drawList() {
   const c = view.category;
-  const head = h('div', { class: 'head' }, h('h2', {}, view.q ? 'Search' : label(c)), h('span', { class: 'grow' }),
+  const boxPicker = view.mailbox ? h('select', { class: 'btn small', style: 'width:auto', onchange: (e) => { location.hash = mailHref(e.target.value); } },
+    ['inbox', 'newsletters', 'notifications', 'spam', 'sent', 'trash'].map((x) => h('option', { value: x, selected: x === c }, label(x)))) : null;
+  const title = view.q ? 'Search' : view.mailbox ? h('span', { title: view.mailbox }, view.mailbox) : label(c);
+  const head = h('div', { class: 'head' }, h('h2', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none' }, title), boxPicker, h('span', { class: 'grow' }),
     (c === 'trash' || c === 'spam') && view.messages.length ? h('button', { class: 'btn small danger', onclick: emptyFolder }, 'Empty') : null,
     h('button', { class: 'btn small icon ghost', title: 'Refresh', onclick: () => { loadList(true); refreshCounts(); } }, icon('refresh')));
   const items = view.messages.map((m) => {
     const star = h('span', { class: 'star' + (m.starred ? ' on' : '') }, m.starred ? icon('starred') : null);
-    return h('div', { class: 'item' + (m.seen ? '' : ' unread') + (view.open === m.id ? ' on' : ''), 'data-id': m.id, onclick: () => { location.hash = '#/mail/' + encodeURIComponent(c) + '/' + m.id; } },
+    return h('div', { class: 'item' + (m.seen ? '' : ' unread') + (view.open === m.id ? ' on' : ''), 'data-id': m.id, onclick: () => { location.hash = mailHref(c, m.id); } },
       h('span', { class: 'dot' }),
       h('span', { class: 'from' }, c === 'sent' ? 'To: ' + (m.to || '') : (m.from_name || m.from || '(unknown sender)')),
       h('span', { class: 'time' }, h('span', { class: 'flags' }, star, m.attachments ? icon('clip') : null), ' ', fmtTime(m.received)),
@@ -524,11 +540,11 @@ async function openMessage(id) {
   const move = h('select', { class: 'btn small', style: 'width:auto', title: 'Move to', onchange: async (e) => { await patch(m, { category: e.target.value }); } },
     cats.map((c) => h('option', { value: c, selected: c === m.category }, label(c))));
   const bar = h('div', { class: 'bar' },
-    h('button', { class: 'btn small icon ghost back', onclick: () => { location.hash = '#/mail/' + encodeURIComponent(view.category); } }, icon('back')),
+    h('button', { class: 'btn small icon ghost back', onclick: () => { location.hash = mailHref(view.category); } }, icon('back')),
     h('button', { class: 'btn small', onclick: () => reply(r, false) }, icon('reply'), 'Reply'),
     h('button', { class: 'btn small', onclick: () => reply(r, true) }, icon('forward'), 'Forward'),
     h('button', { class: 'btn small icon' + (m.starred ? ' star on' : ''), title: m.starred ? 'Unstar' : 'Star', onclick: () => patch(m, { starred: !m.starred }) }, icon('starred')),
-    h('button', { class: 'btn small icon', title: 'Mark as unread', onclick: () => patch(m, { seen: false }).then(() => { location.hash = '#/mail/' + encodeURIComponent(view.category); }) }, icon('unread')),
+    h('button', { class: 'btn small icon', title: 'Mark as unread', onclick: () => patch(m, { seen: false }).then(() => { location.hash = mailHref(view.category); }) }, icon('unread')),
     m.category === 'spam'
       ? h('button', { class: 'btn small', onclick: () => patch(m, { category: 'inbox' }) }, icon('check'), 'Not spam')
       : h('button', { class: 'btn small', onclick: () => patch(m, { category: 'spam' }) }, icon('spam'), 'Spam'),
@@ -537,7 +553,7 @@ async function openMessage(id) {
     h('button', { class: 'btn small icon danger', title: m.category === 'trash' ? 'Delete for good' : 'Move to trash', onclick: async () => {
       if (m.category === 'trash' && !confirm('Delete this message for good?')) return;
       await api('DELETE', 'messages/' + id); toast(m.category === 'trash' ? 'Deleted' : 'Moved to trash');
-      location.hash = '#/mail/' + encodeURIComponent(view.category); loadList(true); refreshCounts();
+      location.hash = mailHref(view.category); loadList(true); refreshCounts();
     } }, icon('trash')));
 
   const notes = [];
@@ -580,7 +596,7 @@ async function patch(m, change) {
     Object.assign(m, updated);
     if (change.category && change.category !== view.category) {
       toast('Moved to ' + label(change.category));
-      location.hash = '#/mail/' + encodeURIComponent(view.category);
+      location.hash = mailHref(view.category);
       loadList(true);
     } else {
       const i = view.messages.findIndex((x) => x.id === m.id);
@@ -610,7 +626,7 @@ function reply(r, forward) {
   const m = r.message, hd = r.headers || {};
   const quoted = (r.text || '').split('\n').map((l) => '> ' + l).join('\n');
   const when = fmtFull(m.received);
-  const via = (me.accounts || []).find((a) => a.email === m.account);
+  const via = (me.accounts || []).find((a) => a.email === m.account) || (me.shared || []).find((s) => s.email === m.mailbox);
   const account = via ? via.id : undefined;
   if (forward) {
     compose({ account, subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
@@ -647,8 +663,15 @@ function compose(pre) {
   });
   const own = (me.user.name ? me.user.name + ' ' : '') + '<' + me.user.address + '>';
   const external = (me.accounts || []).filter((a) => a.enabled);
+  const shared = me.shared || [];
+  if (!pre.account && view.mailbox) {
+    const s = shared.find((x) => x.email === view.mailbox);
+    if (s) pre.account = s.id;
+  }
   const fromSelect = h('select', {}, h('option', { value: '' }, own),
-    external.map((a) => h('option', { value: a.id, selected: pre.account === a.id }, a.email + ' (' + providerName(a.provider) + ')')));
+    external.map((a) => h('option', { value: a.id, selected: pre.account === a.id }, a.email + ' (' + providerName(a.provider) + ')')),
+    shared.map((s) => h('option', { value: s.id, selected: pre.account === s.id }, s.email + ' (shared)')));
+  if (shared.length) external.push(...shared);
   if (!external.length) fromSelect.disabled = true;
   const send = h('button', { class: 'btn primary' }, icon('sent'), 'Send');
   const close = () => overlay.remove();
@@ -821,12 +844,33 @@ function viaName(email) {
   return acc ? providerName(acc.provider) : email;
 }
 
-function accountsSection() {
+/// Who may use a shared account: everyone, or the listed addresses.
+function accessEditor(target, users) {
+  const everyone = h('input', { type: 'checkbox', checked: target.everyone, onchange: (e) => { target.everyone = e.target.checked; members.classList.toggle('hide', target.everyone); } });
+  target.members = target.members || [];
+  const pick = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Add a person…'),
+    users.map((u) => h('option', { value: u.address }, u.name ? u.name + ' <' + u.address + '>' : u.address)));
+  const chips = h('div', { class: 'chips', style: 'margin:8px 0' });
+  const drawChips = () => put(chips, target.members.map((m, i) => h('span', { class: 'chip' }, m,
+    h('button', { type: 'button', title: 'Remove', onclick: () => { target.members.splice(i, 1); drawChips(); } }, icon('x')))));
+  pick.addEventListener('change', () => { if (pick.value && !target.members.includes(pick.value)) target.members.push(pick.value); pick.value = ''; drawChips(); });
+  drawChips();
+  const members = h('div', { class: target.everyone ? 'hide' : '' }, chips, pick);
+  return h('div', { class: 'field' }, h('span', {}, 'Access'), h('label', { class: 'check', style: 'margin:0' }, everyone, 'Everyone on this server'), members);
+}
+
+function accountsSection(shared) {
+  const base = shared ? 'admin/shared' : 'me/accounts';
   const box = h('div', {});
   const draw = async () => {
     let list = [];
-    try { list = await api('GET', 'me/accounts'); } catch (e) { toast(e.message, true); }
-    me.accounts = list;
+    let users = [];
+    try {
+      list = await api('GET', base);
+      if (shared) users = await api('GET', 'admin/users');
+    } catch (e) { toast(e.message, true); }
+    if (!shared) me.accounts = list;
+    const access = { everyone: true, members: [] };
     const provider = h('select', {}, Object.entries(PROVIDERS).map(([k, v]) => h('option', { value: k }, v.name)));
     const help = h('p', { class: 'muted', style: 'margin:4px 0 12px' });
     const email = h('input', { type: 'email', placeholder: 'you@gmail.com', autocomplete: 'off' });
@@ -855,31 +899,48 @@ function accountsSection() {
         Object.assign(body, { imap_host: imapHost.value, imap_port: Number(imapPort.value), imap_security: 'tls',
           smtp_host: smtpHost.value, smtp_port: sp, smtp_security: sp === 587 ? 'starttls' : 'tls' });
       }
-      await api('POST', 'me/accounts', body);
+      if (shared) Object.assign(body, { everyone: access.everyone, members: access.members });
+      await api('POST', base, body);
       toast('Connected, fetching the latest 50 messages');
+      if (shared) me.shared = await api('GET', 'shared').catch(() => me.shared);
       draw();
       setTimeout(() => { refreshCounts(); if (mailEl) loadList(true); }, 4000);
     }));
     put(box,
       list.length ? h('table', { style: 'margin-bottom:16px' }, h('tbody', {}, list.map((a) => h('tr', {},
-        h('td', {}, h('b', {}, a.email), h('div', { class: 'muted', style: 'font-size:12px' }, providerName(a.provider) + ' · ' + a.imap_host)),
+        h('td', {}, h('b', {}, a.email), h('div', { class: 'muted', style: 'font-size:12px' }, providerName(a.provider) + ' · ' + a.imap_host),
+          shared ? h('div', { class: 'muted', style: 'font-size:12px' }, a.everyone ? 'everyone' : (a.members || []).join(', ') || 'nobody yet') : null),
         h('td', { style: 'font-size:12.5px' }, a.last_error ? h('span', { class: 'badge warn', title: a.last_error }, 'error') : h('span', { class: 'badge good' }, 'ok'),
           ' ', h('span', { class: 'muted' }, a.last_sync ? 'checked ' + fmtTime(a.last_sync) : 'not checked yet', ' · ' + a.imported + ' fetched'),
           a.last_error ? h('div', { class: 'muted', style: 'font-size:12px;overflow-wrap:anywhere' }, a.last_error) : null),
         h('td', { class: 'actions' },
-          h('button', { class: 'btn small', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', 'me/accounts/' + a.id + '/sync'); toast(r.fetched ? r.fetched + ' new' : 'No new mail'); draw(); refreshCounts(); } catch (er) { toast(er.message, true); draw(); } finally { b.disabled = false; } } }, icon('refresh'), 'Fetch now'), ' ',
-          h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Disconnect ' + a.email + '? Mail already fetched stays.')) return; await api('DELETE', 'me/accounts/' + a.id); draw(); } }, 'Remove')))))) : null,
+          shared ? h('button', { class: 'btn small', onclick: (e) => {
+            const row = e.currentTarget.closest('tr');
+            const edit = { everyone: a.everyone, members: (a.members || []).slice() };
+            const save = h('button', { class: 'btn small primary' }, 'Save access');
+            save.addEventListener('click', busy(save, async () => { await api('PATCH', 'admin/shared/' + a.id, edit); toast('Access saved'); me.shared = await api('GET', 'shared').catch(() => me.shared); drawNav(); draw(); }));
+            row.after(h('tr', {}, h('td', { colspan: 3 }, accessEditor(edit, users), save)));
+            e.currentTarget.disabled = true;
+          } }, 'Access') : null, ' ',
+          h('button', { class: 'btn small', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', base + '/' + a.id + '/sync'); toast(r.fetched ? r.fetched + ' new' : 'No new mail'); draw(); refreshCounts(); } catch (er) { toast(er.message, true); draw(); } finally { b.disabled = false; } } }, icon('refresh'), 'Fetch now'), ' ',
+          h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Disconnect ' + a.email + '? Mail already fetched stays.')) return; await api('DELETE', base + '/' + a.id); if (shared) { me.shared = await api('GET', 'shared').catch(() => me.shared); drawNav(); } draw(); } }, 'Remove')))))) : null,
       h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Provider'), provider), h('div', {})),
       help,
       h('div', { class: 'grid2' },
         h('label', { class: 'field' }, h('span', {}, 'Address'), email),
         h('label', { class: 'field' }, h('span', {}, 'App password'), pass),
         h('label', { class: 'field' }, h('span', {}, 'Login name'), user)),
-      manual, connect);
+      manual, shared ? accessEditor(access, users) : null, connect);
   };
   draw();
+  if (shared) return box;
   return h('div', { class: 'section' }, h('h3', {}, 'Other mail accounts'),
-    h('p', {}, 'wren fetches new mail from these accounts every two minutes and sorts it like the rest. You can also send from them.'), box);
+    h('p', {}, 'Only for you. wren fetches new mail from these accounts every two minutes and sorts it like the rest. You can also send from them.'), box);
+}
+
+function adminShared() {
+  page('Shared accounts', 'Mailboxes for a team, such as info@ or a shared Gmail. Connect them once here and pick who may read and send from them. They appear for those people under Shared in the sidebar.',
+    h('div', { class: 'section' }, accountsSection(true)));
 }
 
 function renderShellKeep() { const hash = location.hash; renderShell(); location.hash = hash; route(); }
@@ -899,6 +960,7 @@ async function pageAdmin(sub) {
     if (sub === 'spam') return await adminSpam();
     if (sub === 'webhooks') return await adminWebhooks();
     if (sub === 'queue') return await adminQueue();
+    if (sub === 'shared') return adminShared();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1085,10 +1147,14 @@ window.addEventListener('hashchange', route);
 let liveRun = 0;
 async function live() {
   const run = ++liveRun;
+  const box = view.mailbox;
   let version = null;
   while (run === liveRun && me && me.user.address) {
     try {
-      const r = await api('GET', 'mailbox/wait' + (version == null ? '' : '?since=' + version));
+      const q = new URLSearchParams();
+      if (box) q.set('mailbox', box);
+      if (version != null) q.set('since', version);
+      const r = await api('GET', 'mailbox/wait?' + q);
       if (run !== liveRun) return;
       if (version != null && r.version !== version) {
         refreshCounts();
@@ -1114,6 +1180,7 @@ async function boot() {
   }
   try { me = await api('GET', 'me'); } catch { token = null; local.set('wren.token', null); return boot(); }
   if (me.user.address) me.accounts = await api('GET', 'me/accounts').catch(() => []);
+  if (me.user.address) me.shared = await api('GET', 'shared').catch(() => []);
   mailEl = null;
   renderShell();
   route();

@@ -92,6 +92,68 @@ impl Account {
     }
 }
 
+/// An account the admin connects once and shares; its mail lives in a mailbox named after the address.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Shared {
+    #[serde(flatten)]
+    pub account: Account,
+    pub members: Vec<String>,
+    pub everyone: bool,
+}
+
+impl Shared {
+    pub fn allows(&self, address: &str) -> bool {
+        self.everyone || self.members.iter().any(|m| m == address)
+    }
+
+    pub fn public(&self) -> Shared {
+        Shared { account: self.account.public(), ..self.clone() }
+    }
+}
+
+pub async fn load_shared(app: &App) -> Res<Vec<Shared>> {
+    Ok(app.store.kv_json("shared-accounts").await?.unwrap_or_default())
+}
+
+pub async fn save_shared(app: &App, list: &[Shared]) -> Res<()> {
+    app.store.kv_put_json("shared-accounts", &list).await
+}
+
+pub async fn sync_shared(app: &Arc<App>, only: Option<&str>) -> Res<usize> {
+    let mut list = load_shared(app).await?;
+    let mut total = 0;
+    let mut first_error = None;
+    for s in list.iter_mut().filter(|s| s.account.enabled && only.is_none_or(|id| s.account.id == id)) {
+        let mailbox = s.account.email.clone();
+        match sync(app, &mailbox, &mut s.account).await {
+            Ok(n) => {
+                total += n;
+                s.account.last_error = None;
+            }
+            Err(e) => {
+                crate::warn!("fetching shared account {mailbox} failed: {e}");
+                first_error.get_or_insert_with(|| e.to_string());
+                s.account.last_error = Some(e.to_string());
+            }
+        }
+        s.account.last_sync = util::now();
+    }
+    let mut current = load_shared(app).await?;
+    for cur in current.iter_mut() {
+        if let Some(done) = list.iter().find(|s| s.account.id == cur.account.id) {
+            let (a, d) = (&mut cur.account, &done.account);
+            (a.uid_validity, a.last_uid, a.last_sync, a.imported) = (d.uid_validity, d.last_uid, d.last_sync, d.imported);
+            a.last_error = d.last_error.clone();
+        }
+    }
+    save_shared(app, &current).await?;
+    match (only, first_error) {
+        (Some(_), Some(e)) => Err(e.into()),
+        _ => Ok(total),
+    }
+}
+
 fn key(owner: &str) -> String {
     format!("accounts:{owner}")
 }
@@ -171,6 +233,9 @@ pub async fn sync_owner(app: &Arc<App>, owner: &str, only: Option<&str>) -> Res<
 pub async fn run(app: Arc<App>) {
     loop {
         tokio::time::sleep(Duration::from_secs(120)).await;
+        if let Err(e) = sync_shared(&app, None).await {
+            crate::warn!("shared account sync: {e}");
+        }
         let Ok(users) = app.store.users().await else { continue };
         for u in users.iter().filter(|u| !u.disabled) {
             if let Err(e) = sync_owner(&app, &u.address, None).await {
