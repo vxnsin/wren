@@ -1,1 +1,1023 @@
-// filled in next
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response, header};
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+use crate::app::{App, Resolve, Target, hash_blocking};
+use crate::delivery::{self, Envelope, Refused};
+use crate::settings::{self, BUILTIN_CATEGORIES, Prefs, RelayMode, Settings};
+use crate::store::{Summary, UserRecord};
+use crate::{BoxErr, VERSION, dns, httpc, mime, util, web, webhook};
+
+type Resp = Response<Full<Bytes>>;
+
+struct E(u16, String);
+
+impl From<BoxErr> for E {
+    fn from(e: BoxErr) -> E {
+        E(500, e.to_string())
+    }
+}
+
+fn bad(msg: impl Into<String>) -> E {
+    E(400, msg.into())
+}
+
+fn not_found() -> E {
+    E(404, "not found".into())
+}
+
+type R = Result<Resp, E>;
+
+fn respond(status: u16, ctype: &str, body: Vec<u8>) -> Resp {
+    let mut r = Response::new(Full::new(Bytes::from(body)));
+    *r.status_mut() = hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_str(ctype).unwrap_or(header::HeaderValue::from_static("application/octet-stream")),
+    );
+    h.insert("X-Content-Type-Options", header::HeaderValue::from_static("nosniff"));
+    h.insert("Referrer-Policy", header::HeaderValue::from_static("no-referrer"));
+    h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    r
+}
+
+fn ok(v: Value) -> R {
+    Ok(respond(200, "application/json", v.to_string().into_bytes()))
+}
+
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, E> {
+    serde_json::from_slice(body).map_err(|e| bad(format!("invalid JSON: {e}")))
+}
+
+fn clean_line(s: &str) -> Result<&str, E> {
+    if s.contains(['\r', '\n']) { Err(bad("line breaks are not allowed here")) } else { Ok(s.trim()) }
+}
+
+pub async fn serve(app: Arc<App>, listener: TcpListener) {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                crate::warn!("web accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            let svc = service_fn(move |req| {
+                let app = app.clone();
+                async move { Ok::<_, Infallible>(handle(app, req, peer).await) }
+            });
+            let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await;
+        });
+    }
+}
+
+async fn handle(app: Arc<App>, req: Request<Incoming>, peer: SocketAddr) -> Resp {
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
+    if path == "/health" {
+        return match app.store.ping().await {
+            Ok(()) => respond(200, "application/json", br#"{"status":"ok"}"#.to_vec()),
+            Err(e) => respond(503, "application/json", json!({ "status": "error", "error": e.to_string() }).to_string().into_bytes()),
+        };
+    }
+    if !path.starts_with("/api/") {
+        if method != "GET" && method != "HEAD" {
+            return respond(405, "text/plain", b"method not allowed".to_vec());
+        }
+        return web::serve(&path);
+    }
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(|v| v.trim().to_string());
+    let limit = app.settings().max_message_bytes() * 2 + (1 << 20);
+    let body = match Limited::new(req.into_body(), limit).collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => return respond(413, "application/json", br#"{"error":"request too large"}"#.to_vec()),
+    };
+    let segs: Vec<String> = path["/api/".len()..].split('/').filter(|s| !s.is_empty()).map(util::percent_decode).collect();
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let cx = Cx { app: &app, query: &query, body: &body, peer };
+    match route(&cx, &method, &segs, bearer.as_deref()).await {
+        Ok(r) => r,
+        Err(E(status, msg)) => {
+            if status >= 500 {
+                crate::error!("{method} {path}: {msg}");
+            }
+            respond(status, "application/json", json!({ "error": msg }).to_string().into_bytes())
+        }
+    }
+}
+
+struct Cx<'a> {
+    app: &'a Arc<App>,
+    query: &'a str,
+    body: &'a [u8],
+    peer: SocketAddr,
+}
+
+impl Cx<'_> {
+    fn q(&self, key: &str) -> Option<String> {
+        util::query_param(self.query, key).filter(|v| !v.is_empty())
+    }
+}
+
+struct Caller {
+    address: Option<String>,
+    admin: bool,
+}
+
+impl Caller {
+    fn can(&self, mailbox: &str) -> bool {
+        self.admin || self.address.as_deref() == Some(mailbox)
+    }
+
+    fn mailbox(&self, cx: &Cx) -> Result<String, E> {
+        if let Some(m) = cx.q("mailbox") {
+            let m = m.to_ascii_lowercase();
+            if self.can(&m) {
+                return Ok(m);
+            }
+            return Err(E(403, "not your mailbox".into()));
+        }
+        self.address.clone().ok_or_else(|| bad("this token has no mailbox of its own, pass ?mailbox="))
+    }
+}
+
+async fn caller(app: &App, bearer: Option<&str>) -> Option<Caller> {
+    let t = bearer?;
+    if let Some(master) = &app.cfg.web.token {
+        if util::ct_eq(master.as_bytes(), t.as_bytes()) {
+            return Some(Caller { address: None, admin: true });
+        }
+    }
+    let addr = match app.session(t) {
+        Some(a) => a,
+        None => app.token_user(t).await?,
+    };
+    let u = app.store.get_user(&addr).await.ok()??;
+    if u.disabled {
+        return None;
+    }
+    Some(Caller { address: Some(u.address), admin: u.admin })
+}
+
+fn user_json(u: &UserRecord) -> Value {
+    json!({ "address": u.address, "name": u.name, "admin": u.admin, "disabled": u.disabled, "created": u.created })
+}
+
+async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -> R {
+    let app = cx.app;
+    match (method, segs) {
+        ("GET", ["setup"]) => {
+            let s = app.settings();
+            return ok(
+                json!({ "needs_setup": app.needs_setup().await?, "version": VERSION, "hostname": s.hostname, "domains": s.domains }),
+            );
+        }
+        ("POST", ["setup"]) => return setup(cx).await,
+        ("POST", ["login"]) => return login(cx).await,
+        _ => {}
+    }
+    let Some(c) = caller(app, bearer).await else { return Err(E(401, "not logged in".into())) };
+    match (method, segs) {
+        ("POST", ["logout"]) => {
+            if let Some(t) = bearer {
+                app.drop_session(t);
+            }
+            ok(json!({ "ok": true }))
+        }
+        ("GET", ["me"]) => me(cx, &c).await,
+        ("PUT", ["me"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                name: String,
+            }
+            let b: Body = parse(cx.body)?;
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let mut u = app.store.get_user(&addr).await?.ok_or_else(not_found)?;
+            u.name = clean_line(&b.name)?.chars().take(80).collect();
+            app.store.put_user(&u).await?;
+            ok(user_json(&u))
+        }
+        ("POST", ["me", "password"]) => change_password(cx, &c, bearer.unwrap_or("")).await,
+        ("PUT", ["me", "prefs"]) => save_prefs(cx, &c).await,
+        ("GET", ["me", "tokens"]) => {
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            ok(json!(app.tokens(&addr).await?))
+        }
+        ("POST", ["me", "tokens"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                name: String,
+            }
+            let b: Body = parse(cx.body)?;
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            let (token, rec) = app.create_token(&addr, clean_line(&b.name)?).await?;
+            ok(json!({ "token": token, "record": rec }))
+        }
+        ("DELETE", ["me", "tokens", id]) => {
+            let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+            if app.delete_token(&addr, id).await? { ok(json!({ "ok": true })) } else { Err(not_found()) }
+        }
+        ("GET", ["mailbox"]) => list_mailbox(cx, &c).await,
+        ("GET", ["mailbox", "counts"]) => {
+            let mb = c.mailbox(cx)?;
+            ok(counts(app, &mb).await?)
+        }
+        ("GET", ["messages", id]) => read_message(cx, &c, id).await,
+        ("GET", ["messages", id, "raw"]) => {
+            let (s, raw) = owned(cx, &c, id).await?;
+            let mut r = respond(200, "message/rfc822", raw);
+            r.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                header::HeaderValue::from_str(&format!("attachment; filename=\"{}.eml\"", s.id))
+                    .unwrap_or(header::HeaderValue::from_static("attachment")),
+            );
+            Ok(r)
+        }
+        ("GET", ["messages", id, "attachments", n]) => {
+            let (_, raw) = owned(cx, &c, id).await?;
+            let p = mime::parse(&raw);
+            let n: usize = n.parse().map_err(|_| not_found())?;
+            let (a, data) = p.attachment(n).ok_or_else(not_found)?;
+            let safe: String = a.filename.chars().filter(|ch| !"\"\\\r\n/".contains(*ch)).collect();
+            let mut r = respond(200, "application/octet-stream", data.to_vec());
+            r.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                header::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", safe.replace(|ch: char| !ch.is_ascii(), "_")))
+                    .unwrap_or(header::HeaderValue::from_static("attachment")),
+            );
+            Ok(r)
+        }
+        ("PATCH", ["messages", id]) => patch_message(cx, &c, id).await,
+        ("DELETE", ["messages", id]) => {
+            let (mut s, _) = owned(cx, &c, id).await?;
+            if s.category == "trash" || cx.q("permanent").is_some() {
+                app.store.delete(&s.id).await?;
+                ok(json!({ "deleted": true }))
+            } else {
+                s.category = "trash".into();
+                app.store.update(&s).await?;
+                ok(json!({ "deleted": false, "category": "trash" }))
+            }
+        }
+        ("POST", ["send"]) => send(cx, &c).await,
+        ("GET", ["newsletters"]) => newsletters(cx, &c).await,
+        ("POST", ["newsletters", "unsubscribe"]) => unsubscribe(cx, &c).await,
+        _ if segs.first() == Some(&"admin") => {
+            if !c.admin {
+                return Err(E(403, "admins only".into()));
+            }
+            admin(cx, &c, method, &segs[1..]).await
+        }
+        _ => Err(not_found()),
+    }
+}
+
+async fn setup(cx: &Cx<'_>) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        code: String,
+        address: String,
+        password: String,
+        #[serde(default)]
+        name: String,
+        hostname: String,
+        #[serde(default)]
+        domains: Vec<String>,
+    }
+    let app = cx.app;
+    if !app.needs_setup().await? {
+        return Err(E(409, "wren is already set up".into()));
+    }
+    let b: Body = parse(cx.body)?;
+    let expected = app.setup_code().unwrap_or_default();
+    if expected.is_empty() || !util::ct_eq(b.code.trim().to_uppercase().as_bytes(), expected.as_bytes()) {
+        app.note_failure(cx.peer.ip());
+        return Err(E(403, "wrong setup code, it is in the server log".into()));
+    }
+    let address = b.address.trim().to_ascii_lowercase();
+    if !util::valid_address(&address) {
+        return Err(bad("that is not an email address"));
+    }
+    if b.password.chars().count() < 8 {
+        return Err(bad("use at least 8 characters for the password"));
+    }
+    let mut s = app.settings();
+    s.hostname = clean_line(&b.hostname)?.to_string();
+    s.domains = b.domains;
+    let own = util::domain_of(&address).to_string();
+    if !s.domains.iter().any(|d| d.eq_ignore_ascii_case(&own)) {
+        s.domains.insert(0, own);
+    }
+    app.save_settings(s).await.map_err(|e| bad(e.to_string()))?;
+    let user = UserRecord {
+        address: address.clone(),
+        hash: hash_blocking(b.password).await?,
+        name: clean_line(&b.name)?.to_string(),
+        admin: true,
+        disabled: false,
+        created: util::now(),
+    };
+    app.store.put_user(&user).await?;
+    app.finish_setup();
+    crate::info!("setup finished, admin is {address}");
+    ok(json!({ "token": app.create_session(&address), "user": user_json(&user) }))
+}
+
+async fn login(cx: &Cx<'_>) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        address: String,
+        password: String,
+    }
+    let b: Body = parse(cx.body)?;
+    let ip = cx.peer.ip();
+    if cx.app.throttled(ip) {
+        return Err(E(429, "too many failed logins, wait fifteen minutes".into()));
+    }
+    match cx.app.login(&b.address, &b.password).await {
+        Some(u) => {
+            cx.app.clear_failures(ip);
+            ok(json!({ "token": cx.app.create_session(&u.address), "user": user_json(&u) }))
+        }
+        None => {
+            cx.app.note_failure(ip);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Err(E(401, "wrong address or password".into()))
+        }
+    }
+}
+
+fn categories(prefs: &Prefs) -> Vec<String> {
+    let mut out: Vec<String> = BUILTIN_CATEGORIES.iter().map(|c| c.to_string()).collect();
+    for c in &prefs.categories {
+        if !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
+}
+
+async fn me(cx: &Cx<'_>, c: &Caller) -> R {
+    let app = cx.app;
+    let s = app.settings();
+    let Some(addr) = &c.address else {
+        return ok(json!({ "user": { "address": null, "admin": true, "name": "API token" }, "hostname": s.hostname, "version": VERSION }));
+    };
+    let u = app.store.get_user(addr).await?.ok_or_else(not_found)?;
+    let prefs = app.prefs(addr).await;
+    ok(json!({
+        "user": user_json(&u),
+        "prefs": prefs,
+        "categories": categories(&prefs),
+        "hostname": s.hostname,
+        "domains": s.domains,
+        "version": VERSION,
+        "relay": s.relay.mode,
+    }))
+}
+
+async fn change_password(cx: &Cx<'_>, c: &Caller, bearer: &str) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        current: String,
+        new: String,
+    }
+    let b: Body = parse(cx.body)?;
+    let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+    if b.new.chars().count() < 8 {
+        return Err(bad("use at least 8 characters"));
+    }
+    let Some(mut u) = cx.app.login(&addr, &b.current).await else { return Err(E(403, "the current password is wrong".into())) };
+    u.hash = hash_blocking(b.new).await?;
+    cx.app.store.put_user(&u).await?;
+    cx.app.drop_sessions_of(&addr);
+    let _ = bearer;
+    ok(json!({ "token": cx.app.create_session(&addr) }))
+}
+
+async fn save_prefs(cx: &Cx<'_>, c: &Caller) -> R {
+    let addr = c.address.clone().ok_or_else(|| bad("no account"))?;
+    let mut p: Prefs = parse(cx.body)?;
+    p.categories.retain(|x| !BUILTIN_CATEGORIES.contains(&x.as_str()));
+    for cat in &p.categories {
+        if !settings::valid_category(cat) {
+            return Err(bad(format!("'{cat}' is not a valid category name")));
+        }
+    }
+    p.categories.dedup();
+    let allowed = categories(&p);
+    for r in &p.rules {
+        if !allowed.contains(&r.category) {
+            return Err(bad(format!("rule points to unknown category '{}'", r.category)));
+        }
+        if !matches!(r.field.as_str(), "from" | "to" | "subject") {
+            return Err(bad("rule field must be from, to or subject"));
+        }
+    }
+    p.blocked = p.blocked.iter().map(|b| b.trim().to_ascii_lowercase()).filter(|b| !b.is_empty()).collect();
+    p.signature = p.signature.chars().take(2000).collect();
+    cx.app.save_prefs(&addr, &p).await?;
+    ok(json!({ "prefs": p, "categories": categories(&p) }))
+}
+
+async fn owned(cx: &Cx<'_>, c: &Caller, id: &str) -> Result<(Summary, Vec<u8>), E> {
+    let (s, raw) = cx.app.store.get(id).await?.ok_or_else(not_found)?;
+    if !c.can(&s.mailbox) {
+        return Err(not_found());
+    }
+    Ok((s, raw))
+}
+
+async fn counts(app: &App, mailbox: &str) -> Result<Value, E> {
+    let all = app.store.all(mailbox, 20_000).await?;
+    let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for s in &all {
+        let e = map.entry(s.category.clone()).or_default();
+        e.0 += 1;
+        if !s.seen {
+            e.1 += 1;
+        }
+    }
+    let starred = all.iter().filter(|s| s.starred).count();
+    let mut out = serde_json::Map::new();
+    for (k, (total, unread)) in map {
+        out.insert(k, json!({ "total": total, "unread": unread }));
+    }
+    out.insert("starred".into(), json!({ "total": starred, "unread": 0 }));
+    Ok(Value::Object(out))
+}
+
+async fn list_mailbox(cx: &Cx<'_>, c: &Caller) -> R {
+    let mb = c.mailbox(cx)?;
+    let limit: usize = cx.q("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 500);
+    let offset: usize = cx.q("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let category = cx.q("category");
+    let q = cx.q("q").map(|v| v.to_lowercase());
+    let messages = if q.is_some() || category.as_deref() == Some("starred") {
+        let all = cx.app.store.all(&mb, 20_000).await?;
+        all.into_iter()
+            .filter(|s| category.as_deref() != Some("starred") || s.starred)
+            .filter(|s| match (&category, &q) {
+                (Some(cat), Some(_)) if cat != "starred" => &s.category == cat,
+                _ => true,
+            })
+            .filter(|s| {
+                q.as_ref().is_none_or(|q| {
+                    s.subject.to_lowercase().contains(q)
+                        || s.from.contains(q.as_str())
+                        || s.from_name.to_lowercase().contains(q)
+                        || s.to.to_lowercase().contains(q)
+                        || s.preview.to_lowercase().contains(q)
+                })
+            })
+            .skip(offset)
+            .take(limit)
+            .collect()
+    } else {
+        cx.app.store.list(&mb, category.as_deref(), limit, offset).await?
+    };
+    ok(json!({ "mailbox": mb, "messages": messages }))
+}
+
+async fn read_message(cx: &Cx<'_>, c: &Caller, id: &str) -> R {
+    let (mut s, raw) = owned(cx, c, id).await?;
+    if !s.seen && cx.q("peek").is_none() {
+        s.seen = true;
+        cx.app.store.update(&s).await?;
+    }
+    let p = mime::parse(&raw);
+    let h = mime::headers(&raw);
+    let mut inline = serde_json::Map::new();
+    let mut budget: usize = 8 << 20;
+    for a in &p.attachments {
+        if let (Some(cid), true) = (&a.content_id, a.content_type.starts_with("image/")) {
+            if a.size <= budget {
+                if let Some((_, data)) = p.attachment(a.index) {
+                    budget -= a.size;
+                    inline.insert(cid.clone(), json!(format!("data:{};base64,{}", a.content_type, util::b64_encode(data))));
+                }
+            }
+        }
+    }
+    let attachments: Vec<_> = p.attachments.iter().filter(|a| a.content_id.is_none() || !a.content_type.starts_with("image/")).collect();
+    let header = |n: &str| mime::get(&h, n).map(mime::decode_words);
+    ok(json!({
+        "message": s,
+        "text": p.text,
+        "html": p.html,
+        "attachments": attachments,
+        "inline": inline,
+        "headers": {
+            "from": header("from"), "to": header("to"), "cc": header("cc"), "reply_to": header("reply-to"),
+            "date": header("date"), "subject": header("subject"), "message_id": header("message-id"),
+            "authentication": header("received-spf"),
+        },
+    }))
+}
+
+async fn patch_message(cx: &Cx<'_>, c: &Caller, id: &str) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        category: Option<String>,
+        seen: Option<bool>,
+        starred: Option<bool>,
+    }
+    let b: Body = parse(cx.body)?;
+    let app = cx.app;
+    let (mut s, raw) = owned(cx, c, id).await?;
+    if let Some(seen) = b.seen {
+        s.seen = seen;
+    }
+    if let Some(starred) = b.starred {
+        s.starred = starred;
+    }
+    if let Some(cat) = b.category {
+        let prefs = app.prefs(&s.mailbox).await;
+        if !categories(&prefs).contains(&cat) {
+            return Err(bad(format!("unknown category '{cat}'")));
+        }
+        let was_spam = s.category == "spam";
+        let is_spam = cat == "spam";
+        if was_spam != is_spam && app.settings().spam.bayes && cat != "trash" {
+            app.bayes.learn(&app.store, &raw, is_spam).await?;
+        }
+        s.category = cat;
+    }
+    app.store.update(&s).await?;
+    ok(json!(s))
+}
+
+#[derive(Deserialize)]
+struct Attachment {
+    filename: String,
+    #[serde(default)]
+    content_type: String,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct SendBody {
+    from: Option<String>,
+    from_name: Option<String>,
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
+    subject: String,
+    text: Option<String>,
+    html: Option<String>,
+    reply_to: Option<String>,
+    in_reply_to: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    raw: Option<String>,
+}
+
+fn addresses(list: &[String]) -> Result<Vec<String>, E> {
+    list.iter()
+        .flat_map(|a| a.split([',', ';']))
+        .map(|a| mime::address_in(a.trim()))
+        .filter(|a| !a.is_empty())
+        .map(|a| if util::valid_address(&a) { Ok(a) } else { Err(bad(format!("'{a}' is not an email address"))) })
+        .collect()
+}
+
+async fn targets_for(app: &App, rcpts: &[String]) -> Result<Vec<Target>, E> {
+    let relay_on = app.settings().relay.mode != RelayMode::Off;
+    let mut out = Vec::new();
+    for r in rcpts {
+        match app.resolve(r).await {
+            Resolve::Targets(t) => out.extend(t),
+            Resolve::Foreign if relay_on => out.push(Target::Remote(r.clone())),
+            Resolve::Foreign => return Err(bad("sending to other servers is turned off (relay mode off)")),
+            Resolve::Unknown => return Err(bad(format!("there is no mailbox {r}"))),
+            Resolve::TempFail(e) => return Err(E(503, e)),
+        }
+    }
+    Ok(out)
+}
+
+async fn send(cx: &Cx<'_>, c: &Caller) -> R {
+    let app = cx.app;
+    let b: SendBody = parse(cx.body)?;
+    let s = app.settings();
+    let from = match (&b.from, &c.address) {
+        (Some(f), Some(own)) if !c.admin && f.trim().to_ascii_lowercase() != *own => {
+            return Err(E(403, "you can only send as your own address".into()));
+        }
+        (Some(f), _) => f.trim().to_ascii_lowercase(),
+        (None, Some(own)) => own.clone(),
+        (None, None) => return Err(bad("from is required with this token")),
+    };
+    if !util::valid_address(&from) || !s.is_local_domain(util::domain_of(&from)) {
+        return Err(bad("from must be an address on one of your domains"));
+    }
+    let to = addresses(&b.to)?;
+    let cc = addresses(&b.cc)?;
+    let bcc = addresses(&b.bcc)?;
+    let mut rcpts: Vec<String> = to.iter().chain(&cc).chain(&bcc).cloned().collect();
+    rcpts.dedup();
+    if rcpts.is_empty() {
+        return Err(bad("add at least one recipient"));
+    }
+    let raw = match &b.raw {
+        Some(r) => mime::normalize_crlf(r.as_bytes()),
+        None => {
+            let mut files = Vec::new();
+            for a in &b.attachments {
+                let data = util::b64_decode(&a.data).ok_or_else(|| bad(format!("attachment {} is not base64", a.filename)))?;
+                let ctype = if a.content_type.is_empty() { "application/octet-stream" } else { clean_line(&a.content_type)? };
+                files.push((clean_line(&a.filename)?.to_string(), ctype.to_string(), data));
+            }
+            let reply_to = b.reply_to.as_deref().map(clean_line).transpose()?;
+            let in_reply_to = b.in_reply_to.as_deref().map(clean_line).transpose()?;
+            mime::compose(&mime::Compose {
+                hostname: &s.hostname,
+                from: &from,
+                from_name: b.from_name.as_deref().map(clean_line).transpose()?,
+                to: &to,
+                cc: &cc,
+                reply_to,
+                in_reply_to,
+                subject: clean_line(&b.subject)?,
+                text: b.text.as_deref(),
+                html: b.html.as_deref(),
+                attachments: &files,
+            })
+        }
+    };
+    if raw.len() > s.max_message_bytes() {
+        return Err(E(413, "message too big".into()));
+    }
+    let targets = targets_for(app, &rcpts).await?;
+    let env = Envelope { from: from.clone(), targets, peer: None, helo: s.hostname.clone(), user: Some(from.clone()) };
+    match delivery::deliver(app, &env, &raw).await {
+        Ok(id) => {
+            crate::info!("api: <{from}> sent to {} recipient(s), id {id}", rcpts.len());
+            ok(json!({ "id": id, "recipients": rcpts.len() }))
+        }
+        Err(Refused::Reject(m)) => Err(bad(m)),
+        Err(Refused::Temp(m)) => Err(E(503, m)),
+    }
+}
+
+struct Unsub {
+    https: Option<String>,
+    http: Option<String>,
+    mailto: Option<String>,
+}
+
+fn unsub_targets(header: &str) -> Unsub {
+    let mut u = Unsub { https: None, http: None, mailto: None };
+    for part in header.split(',') {
+        let p = part.trim().trim_start_matches('<').trim_end_matches('>').trim();
+        if p.starts_with("https://") {
+            u.https.get_or_insert(p.to_string());
+        } else if p.starts_with("http://") {
+            u.http.get_or_insert(p.to_string());
+        } else if p.to_ascii_lowercase().starts_with("mailto:") {
+            u.mailto.get_or_insert(p[7..].to_string());
+        }
+    }
+    u
+}
+
+async fn newsletters(cx: &Cx<'_>, c: &Caller) -> R {
+    let mb = c.mailbox(cx)?;
+    let prefs = cx.app.prefs(&mb).await;
+    let all = cx.app.store.all(&mb, 20_000).await?;
+    let mut groups: BTreeMap<String, Value> = BTreeMap::new();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for s in all.iter().filter(|s| s.list_unsubscribe.is_some() || s.category == "newsletters") {
+        *counts.entry(s.from.clone()).or_default() += 1;
+        if groups.contains_key(&s.from) {
+            continue;
+        }
+        let u = s.list_unsubscribe.as_deref().map(unsub_targets);
+        groups.insert(
+            s.from.clone(),
+            json!({
+                "sender": s.from,
+                "name": s.from_name,
+                "last_subject": s.subject,
+                "last_received": s.received,
+                "message_id": s.id,
+                "can_unsubscribe": u.as_ref().is_some_and(|u| u.https.is_some() || u.http.is_some() || u.mailto.is_some()),
+                "one_click": s.one_click && u.as_ref().is_some_and(|u| u.https.is_some()),
+                "blocked": settings::blocked(&prefs.blocked, &s.from),
+                "unsubscribed": prefs.unsubscribed.contains(&s.from),
+            }),
+        );
+    }
+    let mut list: Vec<Value> = groups
+        .into_iter()
+        .map(|(k, mut v)| {
+            v["count"] = json!(counts.get(&k).copied().unwrap_or(0));
+            v
+        })
+        .collect();
+    list.sort_by(|a, b| b["count"].as_u64().cmp(&a["count"].as_u64()));
+    ok(json!({ "senders": list }))
+}
+
+async fn unsubscribe(cx: &Cx<'_>, c: &Caller) -> R {
+    #[derive(Deserialize)]
+    struct Body {
+        message_id: String,
+        #[serde(default)]
+        block: bool,
+    }
+    let b: Body = parse(cx.body)?;
+    let app = cx.app;
+    let (s, _) = owned(cx, c, &b.message_id).await?;
+    let header = s.list_unsubscribe.clone().ok_or_else(|| bad("this message has no unsubscribe information"))?;
+    let u = unsub_targets(&header);
+    let method;
+    let mut url = None;
+    if let (true, Some(link)) = (s.one_click, &u.https) {
+        let code =
+            httpc::post(link, &[("Content-Type", "application/x-www-form-urlencoded".to_string())], b"List-Unsubscribe=One-Click", true)
+                .await
+                .map_err(|e| E(502, format!("the sender's server did not answer: {e}")))?;
+        if !(200..300).contains(&code) {
+            return Err(E(502, format!("the sender's server answered {code}")));
+        }
+        method = "one-click";
+    } else if let Some(m) = &u.mailto {
+        let (addr, params) = m.split_once('?').unwrap_or((m.as_str(), ""));
+        let to = util::percent_decode(addr).to_ascii_lowercase();
+        if !util::valid_address(&to) {
+            return Err(bad("the unsubscribe address is not valid"));
+        }
+        let subject = util::query_param(params, "subject").unwrap_or_else(|| "unsubscribe".into());
+        let text = util::query_param(params, "body").unwrap_or_else(|| "unsubscribe".into());
+        let settings = app.settings();
+        if settings.relay.mode == RelayMode::Off {
+            return Err(bad("sending to other servers is off, so the unsubscribe mail cannot go out"));
+        }
+        let raw = mime::compose(&mime::Compose {
+            hostname: &settings.hostname,
+            from: &s.mailbox,
+            from_name: None,
+            to: std::slice::from_ref(&to),
+            cc: &[],
+            reply_to: None,
+            in_reply_to: None,
+            subject: subject.replace(['\r', '\n'], " ").trim(),
+            text: Some(&text),
+            html: None,
+            attachments: &[],
+        });
+        let id = app.queue.enqueue(&s.mailbox, std::slice::from_ref(&to), &raw).await?;
+        crate::info!("unsubscribe mail for {} queued as {id}", s.from);
+        method = "mail";
+    } else if let Some(link) = u.https.or(u.http) {
+        url = Some(link);
+        method = "link";
+    } else {
+        return Err(bad("no usable unsubscribe method"));
+    }
+    let mut prefs = app.prefs(&s.mailbox).await;
+    if !prefs.unsubscribed.contains(&s.from) {
+        prefs.unsubscribed.push(s.from.clone());
+    }
+    if b.block && !settings::blocked(&prefs.blocked, &s.from) {
+        prefs.blocked.push(s.from.clone());
+    }
+    app.save_prefs(&s.mailbox, &prefs).await?;
+    ok(json!({ "ok": true, "method": method, "url": url }))
+}
+
+async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
+    let app = cx.app;
+    match (method, segs) {
+        ("GET", ["overview"]) => {
+            let s = app.settings();
+            let queue = app.queue.list().await?;
+            let (spam, ham) = app.bayes.counts().await;
+            ok(json!({
+                "version": VERSION,
+                "uptime": util::now() - app.started,
+                "storage": app.store.kind(),
+                "hostname": s.hostname,
+                "domains": s.domains,
+                "relay": s.relay.mode,
+                "tls": app.tls.is_some(),
+                "listen": {
+                    "smtp": app.cfg.smtp.listen, "submission": app.cfg.smtp.submission,
+                    "implicit_tls": app.cfg.smtp.implicit_tls, "web": app.cfg.web.listen,
+                },
+                "stats": app.stats.snapshot(),
+                "queue": {
+                    "pending": queue.iter().filter(|i| i.state == crate::queue::State::Pending).count(),
+                    "failed": queue.iter().filter(|i| i.state == crate::queue::State::Failed).count(),
+                },
+                "users": app.store.users().await?.len(),
+                "mailboxes": app.store.mailboxes().await?,
+                "bayes": { "spam": spam, "ham": ham },
+            }))
+        }
+        ("GET", ["settings"]) => ok(json!(app.settings().public())),
+        ("PUT", ["settings"]) => {
+            let mut new: Settings = parse(cx.body)?;
+            let old = app.settings();
+            if new.relay.password == "********" {
+                new.relay.password = old.relay.password;
+            }
+            app.save_settings(new).await.map_err(|e| bad(e.to_string()))?;
+            ok(json!(app.settings().public()))
+        }
+        ("GET", ["users"]) => {
+            let users: Vec<Value> = app.store.users().await?.iter().map(user_json).collect();
+            ok(json!(users))
+        }
+        ("POST", ["users"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                address: String,
+                password: String,
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                admin: bool,
+            }
+            let b: Body = parse(cx.body)?;
+            let address = b.address.trim().to_ascii_lowercase();
+            if !util::valid_address(&address) || !app.settings().is_local_domain(util::domain_of(&address)) {
+                return Err(bad("the address must be on one of your domains"));
+            }
+            if b.password.chars().count() < 8 {
+                return Err(bad("use at least 8 characters for the password"));
+            }
+            if app.store.get_user(&address).await?.is_some() {
+                return Err(E(409, "that account exists already".into()));
+            }
+            let u = UserRecord {
+                address,
+                hash: hash_blocking(b.password).await?,
+                name: clean_line(&b.name)?.to_string(),
+                admin: b.admin,
+                disabled: false,
+                created: util::now(),
+            };
+            app.store.put_user(&u).await?;
+            ok(user_json(&u))
+        }
+        ("PATCH", ["users", addr]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                name: Option<String>,
+                admin: Option<bool>,
+                disabled: Option<bool>,
+                password: Option<String>,
+            }
+            let b: Body = parse(cx.body)?;
+            let mut u = app.store.get_user(addr).await?.ok_or_else(not_found)?;
+            let is_self = c.address.as_deref() == Some(*addr);
+            if is_self && (b.admin == Some(false) || b.disabled == Some(true)) {
+                return Err(bad("you cannot remove your own admin rights or disable yourself"));
+            }
+            if let Some(n) = b.name {
+                u.name = clean_line(&n)?.to_string();
+            }
+            if let Some(a) = b.admin {
+                u.admin = a;
+            }
+            if let Some(d) = b.disabled {
+                u.disabled = d;
+                if d {
+                    app.drop_sessions_of(addr);
+                }
+            }
+            if let Some(p) = b.password {
+                if p.chars().count() < 8 {
+                    return Err(bad("use at least 8 characters for the password"));
+                }
+                u.hash = hash_blocking(p).await?;
+                app.drop_sessions_of(addr);
+            }
+            app.store.put_user(&u).await?;
+            ok(user_json(&u))
+        }
+        ("DELETE", ["users", addr]) => {
+            if c.address.as_deref() == Some(*addr) {
+                return Err(bad("you cannot delete your own account"));
+            }
+            app.drop_sessions_of(addr);
+            if app.store.delete_user(addr).await? { ok(json!({ "ok": true })) } else { Err(not_found()) }
+        }
+        ("GET", ["queue"]) => ok(json!(app.queue.list().await?)),
+        ("POST", ["queue", id, "retry"]) => {
+            if app.queue.retry(id).await? {
+                ok(json!({ "ok": true }))
+            } else {
+                Err(not_found())
+            }
+        }
+        ("DELETE", ["queue", id]) => {
+            if app.queue.remove(id).await? {
+                ok(json!({ "ok": true }))
+            } else {
+                Err(not_found())
+            }
+        }
+        ("GET", ["dns"]) => {
+            let s = app.settings();
+            let domains = match cx.q("domain") {
+                Some(d) => vec![d.to_ascii_lowercase()],
+                None => s.domains.clone(),
+            };
+            let mut out = Vec::new();
+            for d in domains {
+                out.push(dns_check(app, &s, &d).await);
+            }
+            ok(json!({ "hostname": s.hostname, "domains": out }))
+        }
+        ("POST", ["webhooks", "test"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                id: String,
+            }
+            let b: Body = parse(cx.body)?;
+            let hook = app.settings().webhooks.into_iter().find(|h| h.id == b.id).ok_or_else(not_found)?;
+            let body = webhook::body("test", json!({ "message": "Hello from wren" }));
+            match webhook::post(&hook, "test", &body).await {
+                Ok(code) => ok(json!({ "status": code })),
+                Err(e) => Err(E(502, e.to_string())),
+            }
+        }
+        _ => Err(not_found()),
+    }
+}
+
+async fn dns_check(app: &App, s: &Settings, domain: &str) -> Value {
+    let host = &s.hostname;
+    let host_ips: Vec<String> = dns::ips(app.dns, host).await.iter().map(|i| i.to_string()).collect();
+    let mx: Vec<String> = match dns::mx(app.dns, domain).await {
+        Ok(h) => h,
+        Err(dns::MxError::Temp(e)) | Err(dns::MxError::Perm(e)) => vec![format!("({e})")],
+    };
+    let mx_ok = mx.iter().any(|h| h.eq_ignore_ascii_case(host));
+    let txt = dns::txt(app.dns, domain).await.unwrap_or_default();
+    let spf = txt.into_iter().find(|t| t.to_ascii_lowercase().starts_with("v=spf1"));
+    let spf_ok = spf.as_ref().is_some_and(|r| {
+        let r = r.to_ascii_lowercase();
+        r.split_whitespace().any(|t| {
+            let t = t.trim_start_matches(['+', '~']);
+            t == "mx"
+                || t == "a"
+                || t == format!("a:{host}")
+                || host_ips.iter().any(|ip| t.ends_with(ip.as_str()))
+                || t.starts_with("include:")
+        })
+    });
+    let dmarc = dns::txt(app.dns, &format!("_dmarc.{domain}"))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|t| t.to_ascii_uppercase().starts_with("V=DMARC1"));
+    let ip_hint = host_ips.first().cloned().unwrap_or_else(|| "your server's public IP".into());
+    let smarthost = s.relay.mode == RelayMode::Smarthost;
+    let spf_value =
+        if smarthost { "v=spf1 mx include:<your provider's SPF domain> ~all".to_string() } else { "v=spf1 mx ~all".to_string() };
+    json!({
+        "domain": domain,
+        "records": [
+            { "type": "A", "name": host, "value": ip_hint, "ok": !host_ips.is_empty(), "found": host_ips,
+              "why": "lets other servers find your mail server by name" },
+            { "type": "MX", "name": domain, "value": format!("10 {host}"), "ok": mx_ok, "found": mx,
+              "why": "tells the world that mail for this domain goes to wren" },
+            { "type": "TXT", "name": domain, "value": spf_value, "ok": spf_ok, "found": spf,
+              "why": "SPF: which servers may send mail for this domain" },
+            { "type": "TXT", "name": format!("_dmarc.{domain}"), "value": format!("v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"),
+              "ok": dmarc.is_some(), "found": dmarc, "why": "DMARC: what receivers should do with mail that fails SPF" },
+        ],
+    })
+}

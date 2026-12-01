@@ -169,6 +169,7 @@ pub struct Prefs {
     pub categories: Vec<String>,
     pub rules: Vec<Rule>,
     pub blocked: Vec<String>,
+    pub unsubscribed: Vec<String>,
     pub load_images: bool,
     pub signature: String,
 }

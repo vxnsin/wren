@@ -151,7 +151,7 @@ async fn transaction(t: &Target, helo: &str, from: &str, rcpts: &[String], data:
             _ => Outcome::Temp(format!("{code} {text}")),
         });
     }
-    if !outcomes.iter().any(|o| *o == Outcome::Sent) {
+    if !outcomes.contains(&Outcome::Sent) {
         let _ = cmd(&mut w, "QUIT").await;
         return Ok(outcomes);
     }
