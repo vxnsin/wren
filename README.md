@@ -52,7 +52,11 @@ The Newsletters view groups mail by sender. Unsubscribe uses the one-click metho
 
 ### Webhooks
 
-`message.received`, `message.sent`, `message.bounced` and `spam.detected` arrive as JSON POSTs, signed with HMAC-SHA256 so you can check they came from your server.
+`message.received`, `message.sent`, `message.bounced`, `spam.detected` and `update.available` arrive as JSON POSTs, signed with HMAC-SHA256 so you can check they came from your server.
+
+### Updates
+
+Every six hours wren asks GitHub for the latest release. When there is a newer one, each admin gets a message under Notifications, the panel shows the version next to the search bar, and the `update.available` webhook fires. On a plain binary install, Update under Server > Overview downloads the build for your platform, checks it against the release's SHA256SUMS, swaps the binary and restarts in place; logged-in users stay logged in. You can also let wren do that by itself. In Docker the panel tells you to pull the new image instead, because a container should not change its own files.
 
 ### Storage
 

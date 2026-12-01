@@ -84,9 +84,13 @@ pub struct App {
     failures: Mutex<HashMap<IpAddr, (u32, i64)>>,
     changes: Mutex<HashMap<String, u64>>,
     pub changed: tokio::sync::Notify,
+    pub update: Mutex<crate::update::State>,
+    /// Fired after an update has replaced the binary.
+    pub restart: tokio::sync::Notify,
 }
 
 const SESSION_DAYS: i64 = 30;
+const HANDOVER: &str = "session-handover";
 
 pub async fn hash_blocking(password: String) -> Res<String> {
     tokio::task::spawn_blocking(move || auth::hash(&password)).await?
@@ -128,8 +132,13 @@ impl App {
             failures: Mutex::new(HashMap::new()),
             changes: Mutex::new(HashMap::new()),
             changed: tokio::sync::Notify::new(),
+            update: Mutex::new(Default::default()),
+            restart: tokio::sync::Notify::new(),
         });
         app.seed_admin().await?;
+        if let Err(e) = app.take_sessions().await {
+            crate::warn!("sessions from before the restart: {e}");
+        }
         if app.needs_setup().await? {
             *app.setup_code.lock().unwrap() = Some(auth::token(3).to_uppercase());
         }
@@ -274,17 +283,35 @@ impl App {
         let now = util::now();
         let mut map = self.sessions.lock().unwrap();
         map.retain(|_, s| s.expires > now);
-        map.insert(token.clone(), Session { address: address.to_string(), expires: now + SESSION_DAYS * 86400 });
+        map.insert(auth::sha256_hex(token.as_bytes()), Session { address: address.to_string(), expires: now + SESSION_DAYS * 86400 });
         token
     }
 
     pub fn session(&self, token: &str) -> Option<String> {
         let map = self.sessions.lock().unwrap();
-        map.get(token).filter(|s| s.expires > util::now()).map(|s| s.address.clone())
+        map.get(&auth::sha256_hex(token.as_bytes())).filter(|s| s.expires > util::now()).map(|s| s.address.clone())
     }
 
     pub fn drop_session(&self, token: &str) {
-        self.sessions.lock().unwrap().remove(token);
+        self.sessions.lock().unwrap().remove(&auth::sha256_hex(token.as_bytes()));
+    }
+
+    /// Keeps panel logins across an update restart; only token hashes are written.
+    pub async fn hand_over_sessions(&self) -> Res<()> {
+        let list: Vec<(String, String, i64)> =
+            self.sessions.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.address.clone(), s.expires)).collect();
+        self.store.kv_put_json(HANDOVER, &list).await
+    }
+
+    async fn take_sessions(&self) -> Res<()> {
+        let Some(list) = self.store.kv_json::<Vec<(String, String, i64)>>(HANDOVER).await? else { return Ok(()) };
+        self.store.kv_del(HANDOVER).await?;
+        let now = util::now();
+        let mut map = self.sessions.lock().unwrap();
+        for (hash, address, expires) in list.into_iter().filter(|s| s.2 > now) {
+            map.insert(hash, Session { address, expires });
+        }
+        Ok(())
     }
 
     pub fn drop_sessions_of(&self, address: &str) {

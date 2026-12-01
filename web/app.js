@@ -537,7 +537,8 @@ function renderShell() {
     h('div', { class: 'main' },
       h('div', { class: 'top' },
         h('button', { class: 'btn icon ghost menu', onclick: () => shell.classList.toggle('drawer') }, icon('menu')),
-        h('div', { class: 'search' }, icon('search'), searchInput, h('kbd', { title: 'Press / to search' }, '/'))),
+        h('div', { class: 'search' }, icon('search'), searchInput, h('kbd', { title: 'Press / to search' }, '/')),
+        u.admin && me.update ? h('a', { class: 'update-pill', href: '#/admin/overview', title: 'See what is new and update' }, icon('download'), 'wren ' + me.update) : null),
       main));
   shell.addEventListener('click', (e) => {
     if (e.target.closest('.nav a') || (!e.target.closest('.side') && !e.target.closest('.menu'))) shell.classList.remove('drawer');
@@ -1226,13 +1227,65 @@ async function pageAdmin(sub) {
 
 function fmtUptime(s) { const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), mm = Math.floor(s % 3600 / 60); return d ? d + 'd ' + hh + 'h' : hh ? hh + 'h ' + mm + 'm' : mm + 'm'; }
 
+function updateSection(u) {
+  const box = h('div', { class: 'section' });
+  const draw = () => {
+    const parts = [h('h3', {}, 'Updates')];
+    if (u.latest) {
+      parts.push(h('p', {}, h('b', {}, 'wren ' + u.latest.version + ' is available. '), 'This server runs ' + u.current + '.'));
+      if (u.latest.notes) parts.push(h('pre', { class: 'notes' }, u.latest.notes));
+      const row = h('div', { class: 'row' });
+      if (u.install === 'docker') {
+        parts.push(h('p', { class: 'muted' }, 'wren runs in Docker. Pull the new image and restart the container:'), h('pre', { class: 'mono' }, 'docker compose pull && docker compose up -d'));
+      } else if (u.can_apply) {
+        const go = h('button', { class: 'btn primary' }, icon('download'), u.applying ? 'Updating…' : 'Update to ' + u.latest.version);
+        go.disabled = u.applying;
+        go.addEventListener('click', busy(go, async () => { await api('POST', 'admin/update/apply'); waitForRestart(u.latest.version); }));
+        row.append(go);
+      } else {
+        parts.push(h('p', { class: 'muted' }, u.install === 'readonly' ? 'wren cannot write to the folder of its own binary, so replace it by hand.' : 'There is no build of this release for this platform yet.'));
+      }
+      if (u.latest.url) row.append(h('a', { class: 'btn', href: u.latest.url, target: '_blank', rel: 'noopener' }, 'Release notes'));
+      parts.push(row);
+    } else {
+      parts.push(h('p', {}, 'wren ' + u.current + ' is the newest version' + (u.checked ? ', checked ' + new Date(u.checked * 1000).toLocaleString() : '') + '.'));
+    }
+    if (u.error) parts.push(h('p', { class: 'error' }, u.error));
+    const check = h('button', { class: 'btn' }, icon('refresh'), 'Check now');
+    check.addEventListener('click', busy(check, async () => { u = await api('POST', 'admin/update/check'); me.update = u.latest ? u.latest.version : null; draw(); }));
+    const opt = (key, text) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u[key], onchange: async (e) => {
+      const s = await loadAdminSettings(); s.updates = { check: u.check, auto: u.auto, [key]: e.target.checked }; await saveAdminSettings(); u[key] = e.target.checked;
+    } }), text);
+    parts.push(h('div', { class: 'row' }, check), opt('check', 'Look for new releases on GitHub every six hours and tell admins'),
+      u.install === 'binary' ? opt('auto', 'Install new releases automatically') : null);
+    put(box, ...parts);
+  };
+  draw();
+  return box;
+}
+
+function waitForRestart(version) {
+  toast('Installing wren ' + version + ', the panel reloads when it is back');
+  const started = Date.now();
+  const poll = async () => {
+    try {
+      const s = await fetch('/api/setup').then((r) => r.json());
+      if (s.version === version) { location.reload(); return; }
+    } catch { /* restarting */ }
+    if (Date.now() - started < 180000) setTimeout(poll, 2000);
+    else toast('wren did not come back with the new version, look at its log', true);
+  };
+  setTimeout(poll, 3000);
+}
+
 async function adminOverview() {
-  const o = await api('GET', 'admin/overview');
+  const [o, upd] = await Promise.all([api('GET', 'admin/overview'), api('GET', 'admin/update').catch(() => null)]);
   const st = o.stats;
   const stat = (n, t) => h('div', { class: 'stat' }, h('b', {}, n), h('span', {}, t));
   page('Overview', 'wren ' + o.version + ' on ' + o.hostname + ', up for ' + fmtUptime(o.uptime) + '. Counters start at zero with each restart.',
     h('div', { class: 'stats' }, stat(st.received, 'messages received'), stat(st.delivered, 'stored in mailboxes'), stat(st.sent, 'sent out'),
       stat(st.bounced, 'bounced'), stat(st.spam, 'sorted as spam'), stat(st.rejected, 'rejected'), stat(o.queue.pending, 'waiting in queue'), stat(o.users, 'accounts')),
+    upd ? updateSection(upd) : null,
     h('div', { class: 'section' }, h('h3', {}, 'Server'), h('table', {}, h('tbody', {},
       [['Storage', o.storage], ['Relay', o.relay], ['TLS', o.tls ? 'certificate loaded' : 'no certificate'], ['SMTP', o.listen.smtp.join(', ') || 'off'],
         ['Submission', o.listen.submission.join(', ') || 'off'], ['SMTPS', o.listen.implicit_tls.join(', ') || 'off'], ['Web', o.listen.web],
@@ -1382,7 +1435,7 @@ async function adminSpam() {
 
 async function adminWebhooks() {
   const s = await loadAdminSettings();
-  const events = ['message.received', 'message.sent', 'message.bounced', 'spam.detected'];
+  const events = ['message.received', 'message.sent', 'message.bounced', 'spam.detected', 'update.available'];
   const box = h('div', {});
   const randomSecret = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => b.toString(16).padStart(2, '0')).join('');
   const draw = () => put(box, ...s.webhooks.map((w, i) => h('div', { class: 'section' },

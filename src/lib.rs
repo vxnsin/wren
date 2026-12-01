@@ -18,6 +18,7 @@ pub mod smtp;
 pub mod spam;
 pub mod store;
 pub mod tls;
+pub mod update;
 pub mod util;
 pub mod web;
 pub mod webhook;

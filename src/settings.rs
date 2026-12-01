@@ -25,6 +25,22 @@ pub struct Settings {
     /// Optional BIMI logo (SVG Tiny PS over HTTPS) and the mark certificate for it.
     pub bimi_logo: String,
     pub bimi_certificate: String,
+    pub updates: UpdateSettings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Ask GitHub for new releases every six hours and tell the admins.
+    pub check: bool,
+    /// Install them right away where wren can replace its own binary.
+    pub auto: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { check: true, auto: false }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -85,6 +101,7 @@ impl Default for Settings {
             public_url: String::new(),
             bimi_logo: String::new(),
             bimi_certificate: String::new(),
+            updates: UpdateSettings::default(),
         }
     }
 }

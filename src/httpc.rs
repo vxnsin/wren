@@ -115,6 +115,7 @@ pub struct Fetched {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub location: Option<String>,
 }
 
 fn unchunk(data: &[u8]) -> Option<Vec<u8>> {
@@ -134,6 +135,26 @@ fn unchunk(data: &[u8]) -> Option<Vec<u8>> {
 
 /// GET with a size cap; `public_only` as in [`post`].
 pub async fn get(url: &str, max: usize, public_only: bool) -> Res<Fetched> {
+    request(url, max, public_only, &[], Duration::from_secs(20)).await
+}
+
+/// GET from a public HTTPS address, following up to five redirects.
+pub async fn fetch(url: &str, max: usize, headers: &[(&str, &str)], timeout: Duration) -> Res<Fetched> {
+    let mut url = url.to_string();
+    for _ in 0..6 {
+        let r = request(&url, max, true, headers, timeout).await?;
+        if !matches!(r.status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(r);
+        }
+        match r.location {
+            Some(next) if next.starts_with("https://") => url = next,
+            _ => return Err("redirect to a non-https address".into()),
+        }
+    }
+    Err("too many redirects".into())
+}
+
+async fn request(url: &str, max: usize, public_only: bool, headers: &[(&str, &str)], timeout: Duration) -> Res<Fetched> {
     let u = parse_url(url)?;
     if public_only && !u.https {
         return Err("only https links are followed".into());
@@ -150,13 +171,19 @@ pub async fn get(url: &str, max: usize, public_only: bool) -> Res<Fetched> {
     let mut w = Wire::new(io);
     let host_header =
         if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
-    let req = format!("GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: wren/{VERSION}\r\nConnection: close\r\n\r\n", u.path);
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let mut req = format!("GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: wren/{VERSION}\r\nConnection: close\r\n", u.path);
+    for (k, v) in headers {
+        if !k.contains(['\r', '\n', ':']) && !v.contains(['\r', '\n']) {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    req.push_str("\r\n");
+    tokio::time::timeout(timeout, async {
         w.send(req.as_bytes()).await?;
         let line = w.read_line(8192).await?.ok_or("connection closed")?;
         let line = String::from_utf8_lossy(&line).into_owned();
         let status = line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| format!("bad status line: {line}"))?;
-        let (mut content_type, mut chunked) = (String::new(), false);
+        let (mut content_type, mut chunked, mut location) = (String::new(), false, None);
         loop {
             let h = w.read_line(8192).await?.ok_or("connection closed")?;
             if h.is_empty() {
@@ -167,6 +194,7 @@ pub async fn get(url: &str, max: usize, public_only: bool) -> Res<Fetched> {
                 match k.trim().to_ascii_lowercase().as_str() {
                     "content-type" => content_type = v.trim().to_ascii_lowercase(),
                     "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                    "location" => location = Some(v.trim().to_string()),
                     _ => {}
                 }
             }
@@ -176,7 +204,7 @@ pub async fn get(url: &str, max: usize, public_only: bool) -> Res<Fetched> {
             return Err("response too large".into());
         }
         let body = if chunked { unchunk(&raw).ok_or("bad chunked body")? } else { raw };
-        Ok::<Fetched, crate::BoxErr>(Fetched { status, content_type, body })
+        Ok::<Fetched, crate::BoxErr>(Fetched { status, content_type, body, location })
     })
     .await
     .map_err(|_| "request timed out")?

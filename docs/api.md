@@ -89,6 +89,9 @@ Admins only.
 | Method | Path | |
 | --- | --- | --- |
 | GET | `/api/admin/overview` | counters, listeners, storage, queue size, mailboxes |
+| GET | `/api/admin/update` | running version, newest release, install type, whether it can update itself |
+| POST | `/api/admin/update/check` | ask GitHub now, returns the same as `GET` |
+| POST | `/api/admin/update/apply` | download, verify and install the newest release, then restart |
 | GET, PUT | `/api/admin/settings` | hostname, domains, aliases, catch-all, relay, spam filter, webhooks, limits |
 | GET, POST | `/api/admin/users` | list, or create `{"address", "password", "name", "admin"}` |
 | PATCH | `/api/admin/users/{address}` | `{"name", "admin", "disabled", "password"}`, any subset |

@@ -530,10 +530,14 @@ async fn me(cx: &Cx<'_>, c: &Caller) -> R {
     let app = cx.app;
     let s = app.settings();
     let Some(addr) = &c.address else {
-        return ok(json!({ "user": { "address": null, "admin": true, "name": "API token" }, "hostname": s.hostname, "version": VERSION }));
+        let update = crate::update::available(app).map(|r| r.version);
+        return ok(
+            json!({ "user": { "address": null, "admin": true, "name": "API token" }, "hostname": s.hostname, "version": VERSION, "update": update }),
+        );
     };
     let u = app.store.get_user(addr).await?.ok_or_else(not_found)?;
     let prefs = app.prefs(addr).await;
+    let update = if u.admin { crate::update::available(app).map(|r| r.version) } else { None };
     ok(json!({
         "user": user_json(&u),
         "has_avatar": crate::avatar::local(app, addr).await.is_some(),
@@ -543,6 +547,7 @@ async fn me(cx: &Cx<'_>, c: &Caller) -> R {
         "domains": s.domains,
         "version": VERSION,
         "relay": s.relay.mode,
+        "update": update,
     }))
 }
 
@@ -1121,6 +1126,29 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 "mailboxes": app.store.mailboxes().await?,
                 "bayes": { "spam": spam, "ham": ham },
             }))
+        }
+        ("GET", ["update"]) => ok(crate::update::status(app)),
+        ("POST", ["update", "check"]) => {
+            crate::update::check(app).await;
+            ok(crate::update::status(app))
+        }
+        ("POST", ["update", "apply"]) => {
+            let st = crate::update::status(app);
+            if st["can_apply"] != json!(true) {
+                return Err(match st["install"].as_str() {
+                    Some("docker") => bad("wren runs in Docker: pull the new image and restart the container"),
+                    Some("readonly") => bad("wren cannot write to the folder of its own binary"),
+                    _ => bad("no update ready to install; check for updates first"),
+                });
+            }
+            let a = app.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::update::apply(&a).await {
+                    crate::warn!("update failed: {e}");
+                    a.update.lock().expect("update state").error = Some(e.to_string());
+                }
+            });
+            ok(json!({ "started": true }))
         }
         ("GET", ["settings"]) => ok(json!(app.settings().public())),
         ("PUT", ["settings"]) => {

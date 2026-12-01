@@ -128,6 +128,10 @@ fn panel_url(listen: &str) -> String {
 }
 
 async fn run(path: Option<&Path>) -> Res<()> {
+    if let Some(secs) = std::env::var("WREN_RESTART_DELAY").ok().and_then(|s| s.parse().ok()) {
+        // Started by an update on Windows: give the old process time to let go of the ports.
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+    }
     let cfg = Config::load(path)?;
     log::set_level(&cfg.log_level);
     let app = App::new(cfg).await?;
@@ -158,6 +162,7 @@ async fn run(path: Option<&Path>) -> Res<()> {
     }
     tokio::spawn(queue::run(app.clone()));
     tokio::spawn(wren::accounts::run(app.clone()));
+    tokio::spawn(wren::update::run(app.clone()));
     if app.store.cached() {
         let a = app.clone();
         tokio::spawn(async move {
@@ -192,10 +197,19 @@ async fn run(path: Option<&Path>) -> Res<()> {
     }
     println!();
     wren::info!("ready");
-    shutdown_signal().await;
+    let restart = tokio::select! {
+        _ = shutdown_signal() => false,
+        _ = app.restart.notified() => true,
+    };
     wren::info!("stopping");
     if let Err(e) = app.store.flush().await {
         wren::warn!("cache flush on shutdown: {e}");
+    }
+    if restart {
+        if let Err(e) = app.hand_over_sessions().await {
+            wren::warn!("keeping logins across the restart: {e}");
+        }
+        wren::update::restart()?;
     }
     Ok(())
 }

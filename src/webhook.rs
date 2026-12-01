@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::settings::Webhook;
 use crate::{Res, auth, httpc, util};
 
-pub const EVENTS: [&str; 4] = ["message.received", "message.sent", "message.bounced", "spam.detected"];
+pub const EVENTS: [&str; 5] = ["message.received", "message.sent", "message.bounced", "spam.detected", "update.available"];
 
 fn wants(h: &Webhook, event: &str) -> bool {
     h.enabled && (h.events.is_empty() || h.events.iter().any(|e| e == event || e == "*"))

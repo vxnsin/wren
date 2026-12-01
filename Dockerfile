@@ -16,7 +16,8 @@ COPY --from=build /src/target/release/wren /wren
 COPY --from=build --chown=10001:10001 /out/data /data
 USER 10001
 WORKDIR /data
-ENV WREN_STORAGE=maildir:/data/mail \
+ENV WREN_DOCKER=1 \
+    WREN_STORAGE=maildir:/data/mail \
     WREN_QUEUE_DIR=/data/queue \
     WREN_SMTP_LISTEN=0.0.0.0:25 \
     WREN_SUBMISSION_LISTEN=0.0.0.0:587 \
