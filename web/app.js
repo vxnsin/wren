@@ -105,8 +105,15 @@ const BIRDS = {
     '<g class="zz" fill="none" stroke="#a8a29e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M92 8h8l-8 9h8"/><path d="M104 -4h5l-5 6h5"/></g>',
   search: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
     '<g class="glass" fill="none" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"><circle cx="104" cy="44" r="9" fill="rgba(255,255,255,.12)"/><path d="M97 51 L89 60"/></g>',
-  letter: BIRD.tail + BIRD.body + BIRD.eye + BIRD.wing + BIRD.legs +
-    '<g class="note"><rect x="84" y="27" width="24" height="16" rx="2.5" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2"/><path d="M85 29 L96 37 L107 29" fill="none" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/></g>' + BIRD.beak,
+  // An opened envelope, the letter peeking out, waiting to be read.
+  letter: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="prop"><path d="M104 57 L123 42 L142 57" fill="#e7e5e4" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
+    '<rect x="104" y="56" width="38" height="24" rx="2.5" fill="#e7e5e4" stroke="#a8a29e" stroke-width="2"/>' +
+    '<g class="sheet"><rect x="109.5" y="36" width="27" height="32" rx="2" fill="#fff" stroke="#d6d3d1" stroke-width="1.5"/>' +
+    '<path d="M114.5 43.5 h17 M114.5 49 h17 M114.5 54.5 h10" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/></g>' +
+    '<path d="M104 59 L123 71 L142 59 V77.5 a2.5 2.5 0 0 1 -2.5 2.5 h-33 a2.5 2.5 0 0 1 -2.5 -2.5 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
+    '<circle cx="123" cy="71" r="3.6" fill="#ea580c"/>' +
+    '<path d="M86 81 h62" stroke="#a8a29e" stroke-opacity=".35" stroke-width="2.4" stroke-linecap="round"/></g>',
   // Flying: no legs, the wing (with its two stripes) lifted.
   fly: '<g transform="rotate(-8 55 45)">' + BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye +
     '<g class="flap"><path d="M34 44 C36 22 52 6 72 6 C63 17 59 30 57 44 Z" fill="url(#bg)"/>' +

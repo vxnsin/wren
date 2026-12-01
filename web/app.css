@@ -169,7 +169,8 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .bird-art.fly svg { animation: glide 2.4s ease-in-out infinite; }
 .bird-art.fly .flap { transform-box: fill-box; transform-origin: 30% 100%; animation: flap .5s ease-in-out infinite alternate; }
 .bird-art.search .glass { transform-box: fill-box; transform-origin: 80% 80%; animation: peer 3s ease-in-out infinite; }
-.bird-art.letter svg { animation: bob 2.8s ease-in-out infinite; }
+.bird-art.letter .sheet { transform-box: fill-box; animation: peek 3.4s ease-in-out infinite; }
+@keyframes peek { 0%, 100% { transform: translateY(0); } 45%, 60% { transform: translateY(-5px); } }
 .bird-art .prop { transform-box: fill-box; transform-origin: 50% 100%; }
 .bird-art.star .prop { animation: twinkle 2.4s ease-in-out infinite; transform-origin: center; }
 .bird-art.read .notes { animation: zz 2.6s ease-in-out infinite; }
