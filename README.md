@@ -1,0 +1,140 @@
+<p align="center">
+  <img src="docs/wordmark.svg" alt="wren" width="420">
+</p>
+
+<p align="center">
+  A small mail server in Rust, with webmail, a setup wizard and an API.
+</p>
+
+<p align="center">
+  <a href="https://github.com/vxnsin/wren/actions/workflows/ci.yml"><img src="https://github.com/vxnsin/wren/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f59e0b" alt="MIT"></a>
+  <img src="https://img.shields.io/badge/rust-2024-ea580c" alt="Rust 2024">
+  <a href="https://github.com/vxnsin/wren/pkgs/container/wren"><img src="https://img.shields.io/badge/docker-ghcr.io%2Fvxnsin%2Fwren-fbbf24" alt="Docker image"></a>
+</p>
+
+---
+
+Running your own mail usually means Postfix for SMTP, Dovecot for storage, Rspamd for spam and Roundcube for the browser, plus a weekend of config files that tie them together. wren is one process that covers what most small setups need.
+
+You start it and open the web panel. A setup wizard asks for an admin account, the hostname and your domains, then lists the DNS records your domain needs and checks them live until each one has a tick.
+
+## What it does
+
+### Receives and sends mail
+
+SMTP on port 25 takes incoming mail. Your own mail clients send through submission on 587 (STARTTLS) or 465 (TLS). Outgoing mail goes straight to the recipient's MX or through a smarthost such as Mailgun, SES or your provider. It waits in a queue on disk that retries for up to 48 hours, and if delivery fails for good, the bounce lands in your inbox.
+
+### Webmail
+
+Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader blocks remote images until you allow them, and the compose window takes attachments.
+
+### Spam filter
+
+Each message gets a score from header checks, SPF, optional DNS blocklists and a Bayes filter. The Bayes filter learns from you: moving a message into Spam or out of it trains it. Every message shows its score and the reasons behind it.
+
+### Newsletters
+
+The Newsletters view groups mail by sender. Unsubscribe uses the one-click method from RFC 8058 when the sender offers it, and otherwise sends the unsubscribe mail for you. Block a sender and their mail goes straight to Trash.
+
+### Webhooks
+
+`message.received`, `message.sent`, `message.bounced` and `spam.detected` arrive as JSON POSTs, signed with HMAC-SHA256 so you can check they came from your server.
+
+### Storage
+
+Pick a backend with one URL:
+
+| Backend | URL |
+| --- | --- |
+| Maildir on disk (default) | `maildir:./data` |
+| Redis, Dragonfly, Valkey, KeyDB | `redis://:password@host:6379/0` |
+| MongoDB | `mongodb://user:pass@host:27017/wren` |
+| PostgreSQL | `postgres://user:pass@host/wren` |
+| MySQL, MariaDB | `mysql://user:pass@host/wren` |
+| SQLite | `sqlite://wren.db` |
+
+Users, settings and the spam filter live in the same backend, so several wren instances can share one Redis or database.
+
+## Quick start
+
+```sh
+docker run -d --name wren \
+  -p 25:25 -p 587:587 -p 8025:8025 \
+  -v wren-data:/data \
+  ghcr.io/vxnsin/wren
+```
+
+Open `http://your-server:8025`. On the first start wren prints a setup code to its log (`docker logs wren`). The wizard asks for it, so nobody else can claim your server before you do.
+
+With Redis next to it:
+
+```yaml
+services:
+  wren:
+    image: ghcr.io/vxnsin/wren
+    ports: ["25:25", "587:587", "465:465", "8025:8025"]
+    environment:
+      WREN_STORAGE: redis://redis:6379
+    volumes: [wren-data:/data]
+  redis:
+    image: redis:7-alpine
+volumes:
+  wren-data:
+```
+
+For Dragonfly, swap the image for `docker.dragonflydb.io/dragonflydb/dragonfly`. The URL stays the same.
+
+## Connecting your domain
+
+The panel shows these records with your values filled in and checks each one against DNS. For `example.com` on a server called `mail.example.com` at `203.0.113.7`:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| A | `mail.example.com` | `203.0.113.7` |
+| MX | `example.com` | `10 mail.example.com` |
+| TXT | `example.com` | `v=spf1 mx -all` |
+| TXT | `_dmarc.example.com` | `v=DMARC1; p=quarantine` |
+
+Ask your hosting provider to set the reverse DNS (PTR) of the server's IP to `mail.example.com`. Many home and cloud IPs may not send on port 25. In that case, add a smarthost in the panel and wren hands outgoing mail to it.
+
+## API
+
+The panel uses the same HTTP API you can call yourself. Create a token under Settings, then:
+
+```sh
+curl -X POST http://localhost:8025/api/send \
+  -H "Authorization: Bearer $WREN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"to": ["anna@example.org"], "subject": "Hi", "text": "Sent from wren"}'
+```
+
+[docs/api.md](docs/api.md) lists every endpoint.
+
+## Configuration
+
+Anything that can change while wren runs is set in the panel. Ports, storage and TLS have to be known before it starts, so they come from `wren.toml` or environment variables. `wren example-config` prints a commented file.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WREN_STORAGE` | `maildir:./data` | storage URL, see the table above |
+| `WREN_SMTP_LISTEN` | `0.0.0.0:2525` (`:25` in Docker) | incoming mail |
+| `WREN_SUBMISSION_LISTEN` | off (`:587` in Docker) | your clients, STARTTLS and login required |
+| `WREN_TLS_LISTEN` | off (`:465` in Docker) | your clients over TLS |
+| `WREN_TLS_CERT`, `WREN_TLS_KEY` | | PEM files, e.g. from Let's Encrypt |
+| `WREN_WEB_LISTEN` | `127.0.0.1:8025` (`0.0.0.0:8025` in Docker) | panel and API |
+| `WREN_QUEUE_DIR` | `./queue` | outgoing mail waiting for delivery |
+| `WREN_ADMIN_EMAIL`, `WREN_ADMIN_PASSWORD` | | skip the wizard on headless installs |
+| `WREN_LOG` | `info` | `error`, `warn`, `info` or `debug` |
+
+## Building
+
+```sh
+cargo build --release
+```
+
+That builds every backend. `cargo build --release --no-default-features` leaves out MongoDB and SQL for a smaller binary that still has Maildir and Redis.
+
+## License
+
+MIT

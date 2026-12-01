@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 96" width="300" height="96" role="img" aria-label="wren">
+  <defs>
+    <linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ea580c"/>
+      <stop offset="1" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(6 10)">
+    <path d="M22 50 L6 14 Q5 10 9 11 L19 15 Q24 17 26 22 L32 40 Z" fill="url(#g)"/>
+    <path d="M18 52 C18 36 32 26 48 28 C54 28.8 58 31 61 34 C62 22 70 16 78 18 C85 19.5 89 25 89 31 C89 46 78 66 52 68 C32 69.5 18 64 18 52 Z" fill="url(#g)"/>
+    <path d="M88 26 L99 29.5 L88 33 Z" fill="#f59e0b"/>
+    <circle cx="79" cy="26" r="3.2" fill="#1c1917"/>
+    <circle cx="80.2" cy="25" r="1" fill="#fff"/>
+    <path d="M34 48 C42 40 54 40 62 46" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M38 56 C46 50 56 50 63 54" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M44 68 L40 78 M56 67 L58 78" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(122 28)" fill="none" stroke="url(#g)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4 L14 40 L24 12 L34 40 L44 4"/>
+    <path d="M60 40 V4 M60 19 C60 9 68 4 78 4"/>
+    <path d="M90 22 H126 C126 10 118 3 108 3 C97 3 90 11 90 22 C90 33 97 41 108 41 C115 41 121 38 124 33"/>
+    <path d="M142 40 V4 M142 18 C142 9 149 4 157 4 C166 4 172 10 172 19 V40"/>
+  </g>
+</svg>

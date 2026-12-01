@@ -1,0 +1,8 @@
+/target
+/data
+/queue
+wren.toml
+*.db
+*.db-journal
+*.pem
+.env
