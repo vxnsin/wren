@@ -114,7 +114,8 @@ pub async fn sync(app: &Arc<App>, owner: &str, acc: &mut Account) -> Res<usize> 
     }
     let uids = c.uids_from(acc.last_uid + 1).await?;
     let mut n = 0;
-    for uid in uids.into_iter().filter(|u| *u > acc.last_uid).take(200) {
+    let start = acc.last_uid;
+    for uid in uids.into_iter().filter(|u| *u > start).take(200) {
         if let Some(raw) = c.fetch(uid).await? {
             let mut msg = format!("X-Wren-Account: {}\r\n", acc.email).into_bytes();
             msg.extend_from_slice(&raw);
