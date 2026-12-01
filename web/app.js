@@ -105,8 +105,11 @@ const BIRDS = {
     '<g class="glass" fill="none" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"><circle cx="104" cy="44" r="9" fill="rgba(255,255,255,.12)"/><path d="M97 51 L89 60"/></g>',
   letter: BIRD.tail + BIRD.body + BIRD.eye + BIRD.wing + BIRD.legs +
     '<g class="note"><rect x="84" y="27" width="24" height="16" rx="2.5" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2"/><path d="M85 29 L96 37 L107 29" fill="none" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/></g>' + BIRD.beak,
+  // Flying: no legs, the wing (with its two stripes) lifted.
   fly: '<g transform="rotate(-8 55 45)">' + BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye +
-    '<path class="flap" d="M40 40 C42 20 56 6 72 6 C64 16 60 28 58 40 Z" fill="#fbbf24"/></g>' +
+    '<g class="flap"><path d="M34 44 C36 22 52 6 72 6 C63 17 59 30 57 44 Z" fill="url(#bg)"/>' +
+    '<path d="M43 36 C48 25 56 17 65 13" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="3.5" stroke-linecap="round"/>' +
+    '<path d="M48 41 C52 33 57 27 62 24" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="3.5" stroke-linecap="round"/></g></g>' +
     '<path d="M2 70 h14 M8 80 h18" fill="none" stroke="#a8a29e" stroke-opacity=".5" stroke-width="2.4" stroke-linecap="round"/>',
   star: BIRD.tail + BIRD.body + BIRD.beak + '<circle class="eye" cx="80" cy="24.5" r="3.2" fill="#1c1917"/>' + BIRD.wing + BIRD.legs +
     '<g class="prop"><path d="M104 -6 l3.2 6.6 7.2 1 -5.2 5 1.2 7.2 -6.4 -3.4 -6.4 3.4 1.2 -7.2 -5.2 -5 7.2 -1z" fill="#fbbf24"/>' +
@@ -1280,7 +1283,7 @@ async function adminDomains() {
     h('div', { class: 'section' },
       h('label', { class: 'field' }, h('span', {}, 'Host name of this server'), host, h('small', {}, 'Used in SMTP greetings and as the target of your MX records.')),
       h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')),
-      h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show your users' profile pictures.')), save),
+      h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show the profile pictures of your users.')), save),
     h('div', { class: 'row', style: 'margin:22px 0 10px' }, h('h3', { style: 'margin:0' }, 'DNS records'), h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => dnsInto(dnsBox) }, icon('refresh'), 'Check again')),
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
     dnsBox);
