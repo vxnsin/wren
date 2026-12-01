@@ -333,3 +333,27 @@ body.page-drop::after {
   .update-pill { right: 10px; width: 32px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .top:has(.update-pill) { padding-right: 52px; }
 }
+
+.item.sel { background: var(--accent-soft); }
+.list.selecting .item .dot { width: 18px; height: 18px; margin: 1px 0 0 -5px; border: 1.5px solid var(--faint); background: transparent; display: grid; place-items: center; }
+.list.selecting .item { grid-template-columns: 18px 1fr auto; }
+.list.selecting .item.sel .dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.item .dot svg { width: 12px; height: 12px; }
+.selbar { gap: 6px; }
+.selbar b { white-space: nowrap; font-size: 14px; }
+.ctx { position: fixed; z-index: 60; min-width: 220px; max-width: 300px; padding: 6px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 12px 32px rgba(0, 0, 0, .18); outline: none; }
+.ctx-items { display: flex; flex-direction: column; }
+.ctx-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.ctx-item svg { width: 17px; height: 17px; color: var(--muted); flex: none; }
+.ctx-item:hover, .ctx-item:focus-visible { background: var(--sunken); outline: none; }
+.ctx-item.danger, .ctx-item.danger svg { color: var(--bad); }
+.ctx-sep { height: 1px; margin: 5px 6px; background: var(--line); }
+.ctx-title { padding: 6px 10px 10px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx.sheet { left: 8px; right: 8px; bottom: 8px; max-width: none; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .4); padding: 10px 8px calc(8px + env(safe-area-inset-bottom)); border-radius: 18px; animation: sheet-up .18s ease-out; }
+.ctx.sheet .ctx-item { padding: 12px; font-size: 15px; }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ctx.sheet { animation: none; } }
+@media (max-width: 860px) {
+  .selbar { gap: 3px; padding-left: 8px; padding-right: 8px; }
+  .selbar select { max-width: 104px; }
+}

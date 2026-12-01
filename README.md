@@ -36,7 +36,7 @@ SMTP on port 25 takes incoming mail. Your own mail clients send through submissi
 
 ### Webmail
 
-Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments.
+Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments. Right-click a message, or press and hold it on a phone, for its actions. Ctrl- or Cmd-click and Shift-click select several messages, and every bulk action can be undone.
 
 wren has no IMAP. Mail clients such as Thunderbird can send through it, and reading happens in the web panel or over the API.
 

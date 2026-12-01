@@ -9,7 +9,7 @@ const local = {
 let token = local.get('wren.token');
 let me = null;
 let counts = {};
-const view = { category: 'inbox', q: '', messages: [], offset: 0, done: false, open: null, images: false, loading: false };
+const view = { category: 'inbox', q: '', messages: [], offset: 0, done: false, open: null, images: false, loading: false, sel: new Set(), anchor: null };
 
 // ---------- helpers ----------
 
@@ -571,6 +571,8 @@ function showMail(category, id, mailbox) {
   if (fresh) {
     view.category = category;
     view.mailbox = mailbox || null;
+    view.sel.clear();
+    closeMenu();
     if (boxChanged) live();
     listEl = h('section', { class: 'list' });
     readerEl = h('section', { class: 'reader' });
@@ -611,21 +613,220 @@ function drawList() {
     h('button', { class: 'btn small icon ghost', title: 'Refresh', onclick: () => { loadList(true); refreshCounts(); } }, icon('refresh')));
   const items = view.messages.map((m) => {
     const star = h('span', { class: 'star' + (m.starred ? ' on' : '') }, m.starred ? icon('starred') : null);
-    return h('div', { class: 'item' + (m.seen ? '' : ' unread') + (view.open === m.id ? ' on' : ''), 'data-id': m.id, onclick: () => { location.hash = mailHref(c, m.id); } },
-      h('span', { class: 'dot' }),
+    const el = h('div', { class: 'item' + (m.seen ? '' : ' unread') + (view.open === m.id ? ' on' : '') + (view.sel.has(m.id) ? ' sel' : ''), 'data-id': m.id,
+      onclick: (e) => itemClick(e, m), oncontextmenu: (e) => { e.preventDefault(); mailMenu(m, e.clientX, e.clientY); } },
+      h('span', { class: 'dot' }, view.sel.has(m.id) ? icon('check') : null),
       h('span', { class: 'from' }, c === 'sent' ? 'To: ' + (m.to || '') : (m.from_name || m.from || '(unknown sender)')),
       h('span', { class: 'time' }, h('span', { class: 'flags' }, star, m.attachments ? icon('clip') : null), ' ', fmtTime(m.received)),
       h('span', { class: 'subj' }, m.subject || '(no subject)', c === 'spam' && m.spam_score > 0 ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'Spam score' }, 'score ' + m.spam_score.toFixed(1)) : null),
       h('span', { class: 'prev' }, m.account ? h('span', { class: 'badge', style: 'margin-right:6px' }, 'via ' + viaName(m.account)) : null, m.preview));
+    longPress(el, (x, y) => mailMenu(m, x, y));
+    return el;
   });
   const [art, note] = view.q ? ['search', 'Nothing matches your search.'] : EMPTY[c] || ['tag', 'Nothing in this category yet.'];
   const empty = !items.length ? h('div', { class: 'empty' }, bird(art), h('div', {}, note)) : null;
   const more = !view.done ? h('button', { class: 'btn small more', onclick: () => loadList(false) }, 'Load more') : null;
-  put(listEl, head, ...items, empty, more);
+  listEl.classList.toggle('selecting', view.sel.size > 0);
+  put(listEl, view.sel.size ? selectionBar() : head, ...items, empty, more);
 }
 
 function highlight() {
   for (const el of listEl.querySelectorAll('.item')) el.classList.toggle('on', el.dataset.id === view.open);
+}
+
+// ---------- context menu and multi-select ----------
+
+function itemClick(e, m) {
+  if (Date.now() - longPressAt < 600) return;
+  const ids = view.messages.map((x) => x.id);
+  if (e.shiftKey && view.anchor && ids.includes(view.anchor)) {
+    const [a, b] = [ids.indexOf(view.anchor), ids.indexOf(m.id)].sort((x, y) => x - y);
+    for (const id of ids.slice(a, b + 1)) view.sel.add(id);
+    drawList(); highlight();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || view.sel.size) {
+    toggleSel(m.id);
+    return;
+  }
+  location.hash = mailHref(view.category, m.id);
+}
+
+function toggleSel(id) {
+  if (view.sel.has(id)) view.sel.delete(id); else view.sel.add(id);
+  view.anchor = id;
+  drawList(); highlight();
+}
+
+function clearSel() {
+  if (!view.sel.size) return;
+  view.sel.clear();
+  view.anchor = null;
+  drawList(); highlight();
+}
+
+let longPressAt = 0;
+function longPress(el, fn) {
+  let timer = null, sx = 0, sy = 0;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    sx = e.clientX; sy = e.clientY;
+    timer = setTimeout(() => { timer = null; longPressAt = Date.now(); if (navigator.vibrate) navigator.vibrate(15); fn(sx, sy); }, 480);
+  });
+  el.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) stop(); });
+  el.addEventListener('pointerup', stop);
+  el.addEventListener('pointercancel', stop);
+  // Touch browsers fire their own context menu on long press; ours already opened.
+  el.addEventListener('contextmenu', (e) => { if (Date.now() - longPressAt < 800) e.preventDefault(); }, true);
+}
+
+function selected() {
+  return view.messages.filter((m) => view.sel.has(m.id));
+}
+
+// Applies one change to several messages and offers a single undo.
+async function bulk(msgs, change, text) {
+  if (!msgs.length) return;
+  const before = msgs.map((m) => ({ id: m.id, seen: m.seen, starred: m.starred, category: m.category }));
+  try {
+    await Promise.all(msgs.map((m) => api('PATCH', 'messages/' + m.id, change)));
+  } catch (e) { toast(e.message, true); }
+  view.sel.clear();
+  if (change.category && msgs.some((m) => m.id === view.open)) location.hash = mailHref(view.category);
+  loadList(true); refreshCounts();
+  if (view.open && change.starred !== undefined && msgs.some((m) => m.id === view.open)) openMessage(view.open);
+  undoable(text, () => Promise.all(before.map((b) => api('PATCH', 'messages/' + b.id, { seen: b.seen, starred: b.starred, category: b.category }))));
+}
+
+async function bulkDelete(msgs) {
+  if (!msgs.length) return;
+  const forGood = msgs.every((m) => m.category === 'trash');
+  if (forGood && !confirm(msgs.length === 1 ? 'Delete this message for good?' : 'Delete ' + msgs.length + ' messages for good?')) return;
+  const before = msgs.map((m) => ({ id: m.id, category: m.category }));
+  try {
+    await Promise.all(msgs.map((m) => api('DELETE', 'messages/' + m.id)));
+  } catch (e) { toast(e.message, true); }
+  view.sel.clear();
+  if (msgs.some((m) => m.id === view.open)) location.hash = mailHref(view.category);
+  loadList(true); refreshCounts();
+  const n = msgs.length === 1 ? 'Message' : msgs.length + ' messages';
+  if (forGood) toast(n + ' deleted');
+  else undoable(n + ' moved to trash', () => Promise.all(before.filter((b) => b.category !== 'trash').map((b) => api('PATCH', 'messages/' + b.id, { category: b.category }))));
+}
+
+async function blockSenders(msgs) {
+  const senders = [...new Set(msgs.map((m) => (m.from || '').toLowerCase()).filter(Boolean))];
+  if (!senders.length) return;
+  const p = Object.assign({}, me.prefs);
+  const had = p.blocked || [];
+  p.blocked = [...had, ...senders.filter((s) => !had.map((x) => x.toLowerCase()).includes(s))];
+  try {
+    me.prefs = (await api('PUT', 'me/prefs', p)).prefs;
+  } catch (e) { toast(e.message, true); return; }
+  clearSel();
+  toast(senders.length === 1 ? 'Blocked ' + senders[0] + ', their mail goes to Trash' : senders.length + ' senders blocked', false, { label: 'Undo', run: async () => {
+    me.prefs = (await api('PUT', 'me/prefs', Object.assign({}, me.prefs, { blocked: had }))).prefs;
+    toast('Unblocked');
+  } });
+}
+
+async function replyTo(m, forward) {
+  try { reply(await api('GET', 'messages/' + m.id), forward); } catch (e) { toast(e.message, true); }
+}
+
+// Actions for one message, or for the whole selection when the message is part of it.
+function mailActions(m) {
+  const many = view.sel.size > 1 && view.sel.has(m.id);
+  const msgs = many ? selected() : [m];
+  const n = msgs.length;
+  const allSeen = msgs.every((x) => x.seen), allStarred = msgs.every((x) => x.starred), allSpam = msgs.every((x) => x.category === 'spam');
+  const cats = (me.categories || []).filter((c) => c !== 'sent' && c !== 'starred');
+  const items = [];
+  if (!many) {
+    items.push({ icon: 'mail', label: 'Open', run: () => { location.hash = mailHref(view.category, m.id); } });
+    if (view.category !== 'sent') items.push({ icon: 'reply', label: 'Reply', run: () => replyTo(m, false) });
+    items.push({ icon: 'forward', label: 'Forward', run: () => replyTo(m, true) }, { sep: true });
+  }
+  items.push(
+    { icon: 'unread', label: allSeen ? 'Mark as unread' : 'Mark as read', run: () => bulk(msgs, { seen: !allSeen }, allSeen ? 'Marked as unread' : 'Marked as read') },
+    { icon: 'starred', label: allStarred ? 'Remove star' : 'Star', run: () => bulk(msgs, { starred: !allStarred }, allStarred ? 'Star removed' : 'Starred') },
+    { icon: 'tag', label: 'Move to', sub: cats.filter((c) => !msgs.every((x) => x.category === c)).map((c) => ({ icon: iconFor(c), label: label(c), run: () => bulk(msgs, { category: c }, 'Moved to ' + label(c)) })) },
+    allSpam
+      ? { icon: 'check', label: 'Not spam', run: () => bulk(msgs, { category: 'inbox' }, 'Moved to Inbox') }
+      : { icon: 'spam', label: 'Spam', run: () => bulk(msgs, { category: 'spam' }, 'Moved to Spam') },
+    { icon: 'block', label: n === 1 ? 'Block sender' : 'Block senders', run: () => blockSenders(msgs) },
+    { sep: true });
+  if (!many) items.push({ icon: 'check', label: view.sel.has(m.id) ? 'Deselect' : 'Select', run: () => toggleSel(m.id) });
+  items.push({ icon: 'trash', label: msgs.every((x) => x.category === 'trash') ? 'Delete for good' : 'Delete', danger: true, run: () => bulkDelete(msgs) });
+  return { items, title: many ? n + ' selected' : (m.subject || '(no subject)') };
+}
+
+let menuEl = null;
+function closeMenu() {
+  if (!menuEl) return;
+  menuEl.remove();
+  menuEl = null;
+  document.removeEventListener('pointerdown', outsideMenu, true);
+  window.removeEventListener('resize', closeMenu);
+}
+function outsideMenu(e) { if (menuEl && !e.target.closest('.ctx')) closeMenu(); }
+
+function mailMenu(m, x, y) {
+  closeMenu();
+  const { items, title } = mailActions(m);
+  const sheet = matchMedia('(max-width: 860px), (pointer: coarse)').matches;
+  const list = h('div', { class: 'ctx-items', role: 'menu' });
+  const fill = (entries, back) => {
+    put(list, back ? h('button', { class: 'ctx-item', onclick: () => fill(items) }, icon('back'), 'Back') : null,
+      entries.map((it) => it.sep ? h('div', { class: 'ctx-sep' })
+        : h('button', { class: 'ctx-item' + (it.danger ? ' danger' : ''), role: 'menuitem', onclick: () => {
+          if (it.sub) { fill(it.sub, true); return; }
+          closeMenu(); it.run();
+        } }, icon(it.icon), h('span', { class: 'grow' }, it.label), it.sub ? h('span', { class: 'muted' }, '›') : null)));
+    const first = list.querySelector('.ctx-item');
+    if (first) first.focus({ preventScroll: true });
+  };
+  fill(items);
+  menuEl = h('div', { class: 'ctx' + (sheet ? ' sheet' : ''), tabindex: '-1' }, sheet ? h('div', { class: 'ctx-title' }, title) : null, list);
+  menuEl.addEventListener('keydown', (e) => {
+    const all = [...menuEl.querySelectorAll('.ctx-item')];
+    const i = all.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); (all[i + 1] || all[0]).focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); (all[i - 1] || all[all.length - 1]).focus(); }
+  });
+  document.body.append(menuEl);
+  if (!sheet) {
+    const r = menuEl.getBoundingClientRect();
+    menuEl.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+    menuEl.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  }
+  setTimeout(() => {
+    document.addEventListener('pointerdown', outsideMenu, true);
+    window.addEventListener('resize', closeMenu);
+  });
+}
+
+function selectionBar() {
+  const msgs = selected();
+  const allSeen = msgs.every((x) => x.seen), allStarred = msgs.every((x) => x.starred), allSpam = msgs.length && msgs.every((x) => x.category === 'spam');
+  const cats = (me.categories || []).filter((c) => c !== 'sent' && c !== 'starred');
+  const move = h('select', { class: 'btn small', style: 'width:auto', title: 'Move to', onchange: (e) => { if (e.target.value) bulk(msgs, { category: e.target.value }, 'Moved to ' + label(e.target.value)); } },
+    h('option', { value: '' }, 'Move to…'), cats.map((c) => h('option', { value: c }, label(c))));
+  const every = view.sel.size === view.messages.length;
+  return h('div', { class: 'head selbar' },
+    h('button', { class: 'btn small icon ghost', title: 'Cancel (Esc)', onclick: clearSel }, icon('x')),
+    h('b', {}, view.sel.size + ' selected'),
+    h('button', { class: 'btn small ghost', onclick: () => { if (every) view.sel.clear(); else for (const m of view.messages) view.sel.add(m.id); drawList(); highlight(); } }, every ? 'None' : 'All'),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn small icon', title: allSeen ? 'Mark as unread' : 'Mark as read', onclick: () => bulk(msgs, { seen: !allSeen }, allSeen ? 'Marked as unread' : 'Marked as read') }, icon('unread')),
+    h('button', { class: 'btn small icon', title: allStarred ? 'Remove star' : 'Star', onclick: () => bulk(msgs, { starred: !allStarred }, allStarred ? 'Star removed' : 'Starred') }, icon('starred')),
+    allSpam
+      ? h('button', { class: 'btn small icon', title: 'Not spam', onclick: () => bulk(msgs, { category: 'inbox' }, 'Moved to Inbox') }, icon('check'))
+      : h('button', { class: 'btn small icon', title: 'Spam', onclick: () => bulk(msgs, { category: 'spam' }, 'Moved to Spam') }, icon('spam')),
+    move,
+    h('button', { class: 'btn small icon danger', title: 'Delete', onclick: () => bulkDelete(msgs) }, icon('trash')));
 }
 
 async function emptyFolder() {
@@ -1475,7 +1676,8 @@ async function adminQueue() {
 // ---------- boot ----------
 
 document.addEventListener('keydown', (e) => {
-  if (!me || e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Escape' && !document.querySelector('.overlay')) { if (menuEl) { closeMenu(); return; } if (view.sel.size) { clearSel(); return; } }
+  if (!me || (e.target.closest && e.target.closest('input, textarea, select')) || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'c' && me.user.address && !document.querySelector('.overlay')) { e.preventDefault(); compose(); }
   if (e.key === '/' && searchInput) { e.preventDefault(); searchInput.focus(); }
 });
