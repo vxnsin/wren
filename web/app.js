@@ -1280,7 +1280,7 @@ async function adminDomains() {
     h('div', { class: 'section' },
       h('label', { class: 'field' }, h('span', {}, 'Host name of this server'), host, h('small', {}, 'Used in SMTP greetings and as the target of your MX records.')),
       h('div', { class: 'field' }, h('span', {}, 'Domains'), chipEditor(domains, 'example.com')),
-      h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show your users2019 profile pictures.')), save),
+      h('label', { class: 'field' }, h('span', {}, 'Public address of this panel (optional)'), publicUrl, h('small', {}, 'Over HTTPS, e.g. behind a reverse proxy. With it, other wren servers can show your users' profile pictures.')), save),
     h('div', { class: 'row', style: 'margin:22px 0 10px' }, h('h3', { style: 'margin:0' }, 'DNS records'), h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => dnsInto(dnsBox) }, icon('refresh'), 'Check again')),
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
     dnsBox);
