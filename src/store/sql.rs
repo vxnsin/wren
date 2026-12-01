@@ -4,6 +4,14 @@ use sqlx::{AnyPool, Row};
 use super::{MailboxInfo, Summary, UserRecord};
 use crate::Res;
 
+/// MySQL reports TEXT columns as BLOB through the Any driver.
+fn text(row: &sqlx::any::AnyRow, col: &str) -> Res<String> {
+    match row.try_get::<String, _>(col) {
+        Ok(s) => Ok(s),
+        Err(_) => Ok(String::from_utf8(row.try_get::<Vec<u8>, _>(col)?)?),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Sqlite,
