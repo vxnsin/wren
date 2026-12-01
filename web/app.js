@@ -668,11 +668,11 @@ function compose(pre) {
   pre = pre || {};
   if (shell) shell.classList.remove('drawer');
   const files = [];
-  const to = h('input', { value: pre.to || '', placeholder: 'anna@example.org, ben@example.net' });
-  const cc = h('input', { value: '' });
-  const bcc = h('input', { value: '' });
-  const ccLine = h('label', { class: 'line hide' }, h('span', {}, 'Cc'), cc);
-  const bccLine = h('label', { class: 'line hide' }, h('span', {}, 'Bcc'), bcc);
+  const to = recipients(pre.to, 'Add people, press Enter after each');
+  const cc = recipients('', '');
+  const bcc = recipients('', '');
+  const ccLine = h('div', { class: 'line hide' }, h('span', {}, 'Cc'), cc.el);
+  const bccLine = h('div', { class: 'line hide' }, h('span', {}, 'Bcc'), bcc.el);
   const subject = h('input', { value: pre.subject || '' });
   const sig = me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
   const text = h('textarea', {}, (pre.text !== undefined ? sig + pre.text : sig));
@@ -713,8 +713,8 @@ function compose(pre) {
       h('header', {}, h('b', {}, pre.subject ? pre.subject : 'New message'), h('button', { class: 'btn small icon ghost', title: 'Close', onclick: close }, icon('x'))),
       h('div', { class: 'form' },
         h('label', { class: 'line' }, h('span', {}, 'From'), fromSelect),
-        h('label', { class: 'line' }, h('span', {}, 'To'), h('div', { class: 'row' }, h('div', { class: 'grow' }, to),
-          h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); } }, 'Cc/Bcc'))),
+        h('div', { class: 'line' }, h('span', {}, 'To'), h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:start' }, h('div', { class: 'grow' }, to.el),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); cc.focus(); } }, 'Cc/Bcc'))),
         ccLine, bccLine,
         h('label', { class: 'line' }, h('span', {}, 'Subject'), subject),
         text, chips, picker),
@@ -722,7 +722,7 @@ function compose(pre) {
         h('span', { class: 'grow' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Ctrl+Enter sends'))));
   const doSend = busy(send, async () => {
     const split = (v) => v.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
-    const body = { to: split(to.value), cc: split(cc.value), bcc: split(bcc.value), subject: subject.value, text: text.value,
+    const body = { to: to.values(), cc: cc.values(), bcc: bcc.values(), subject: subject.value, text: text.value,
       attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })) };
     if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
     if (fromSelect.value) body.account = fromSelect.value;
@@ -754,8 +754,50 @@ function compose(pre) {
   });
   document.body.append(overlay);
   addFiles(pre.files);
-  (pre.to ? text : to).focus();
+  if (pre.to) text.focus(); else to.focus();
   if (pre.to) text.setSelectionRange(0, 0);
+}
+
+/// Address field that turns each entry into a removable chip.
+function recipients(initial, placeholder) {
+  const list = [];
+  const input = h('input', { class: 'rcpt-input', placeholder, autocomplete: 'email', spellcheck: 'false' });
+  const box = h('div', { class: 'rcpts', onclick: (e) => { if (e.target === box) input.focus(); } });
+  const valid = (v) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test((v.match(/<([^>]+)>/) || [, v])[1].trim());
+  const draw = () => {
+    put(box, list.map((v, i) => h('span', { class: 'chip rcpt' + (valid(v) ? '' : ' bad'), title: valid(v) ? v : 'Not a valid address' }, v,
+      h('button', { type: 'button', title: 'Remove', onclick: () => { list.splice(i, 1); draw(); input.focus(); } }, icon('x')))), input);
+    input.placeholder = list.length ? '' : placeholder;
+  };
+  const commit = (text) => {
+    const parts = (text || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+    for (const p of parts) if (!list.includes(p)) list.push(p);
+    if (parts.length) draw();
+    return parts.length > 0;
+  };
+  input.addEventListener('keydown', (e) => {
+    if (['Enter', ',', ';', 'Tab'].includes(e.key) && input.value.trim()) {
+      if (e.key !== 'Tab' || input.value.includes('@')) e.preventDefault();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { commit(input.value); input.value = ''; return; }
+      commit(input.value); input.value = ''; input.focus();
+    } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+    } else if (e.key === 'Backspace' && !input.value && list.length) {
+      list.pop(); draw(); input.focus();
+    }
+  });
+  input.addEventListener('paste', (e) => {
+    const text = e.clipboardData && e.clipboardData.getData('text');
+    if (text && /[,;\n]/.test(text)) { e.preventDefault(); commit(text); }
+  });
+  input.addEventListener('blur', () => { if (commit(input.value)) input.value = ''; });
+  commit(initial);
+  draw();
+  return {
+    el: box,
+    values: () => { commit(input.value); input.value = ''; return list.slice(); },
+    focus: () => input.focus(),
+  };
 }
 
 function hasFiles(e) {

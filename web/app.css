@@ -296,3 +296,14 @@ body.page-drop::after {
   display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 18px;
   background: color-mix(in srgb, var(--bg) 80%, transparent); color: var(--accent-text); font-size: 16px; font-weight: 600;
 }
+
+/* recipient chips */
+.rcpts {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 38px; padding: 4px 8px; cursor: text;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); transition: border-color .15s, box-shadow .15s;
+}
+.rcpts:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(234, 88, 12, .15); }
+.rcpts .rcpt { background: var(--accent-soft); color: var(--accent-text); padding: 2px 4px 2px 10px; }
+.rcpts .rcpt.bad { background: var(--bad-soft); color: var(--bad); }
+.rcpts .rcpt button { color: inherit; opacity: .7; }
+.rcpts .rcpt-input { flex: 1; min-width: 140px; height: 28px !important; border: 0 !important; padding: 0 4px !important; background: transparent !important; box-shadow: none !important; }
