@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::client::{self, Outcome, Target, TlsMode};
 use crate::delivery;
 use crate::imap::{Imap, Security};
-use crate::spam::Verdict;
+use crate::spam;
 use crate::{Res, util};
 
 /// Another mailbox (Gmail, iCloud, Proton Bridge, any IMAP server) that wren pulls into a local account.
@@ -30,6 +30,8 @@ pub struct Account {
     pub enabled: bool,
     pub uid_validity: u32,
     pub last_uid: u32,
+    pub junk_validity: u32,
+    pub junk_last_uid: u32,
     pub last_sync: i64,
     pub last_error: Option<String>,
     pub imported: u64,
@@ -144,6 +146,7 @@ pub async fn sync_shared(app: &Arc<App>, only: Option<&str>) -> Res<usize> {
         if let Some(done) = list.iter().find(|s| s.account.id == cur.account.id) {
             let (a, d) = (&mut cur.account, &done.account);
             (a.uid_validity, a.last_uid, a.last_sync, a.imported) = (d.uid_validity, d.last_uid, d.last_sync, d.imported);
+            (a.junk_validity, a.junk_last_uid) = (d.junk_validity, d.junk_last_uid);
             a.last_error = d.last_error.clone();
         }
     }
@@ -166,28 +169,64 @@ pub async fn save(app: &App, owner: &str, list: &[Account]) -> Res<()> {
     app.store.kv_put_json(&key(owner), &list).await
 }
 
-/// New mail since the last run; the first run takes the latest 50 messages.
+/// New mail since the last run from the INBOX and the provider's spam folder.
+/// The first run takes the latest 50 (inbox) and 20 (spam) messages.
 pub async fn sync(app: &Arc<App>, owner: &str, acc: &mut Account) -> Res<usize> {
     let mut c = acc.connect().await?;
-    let m = c.select("INBOX").await?;
-    if m.uid_validity != acc.uid_validity {
-        acc.uid_validity = m.uid_validity;
-        acc.last_uid = m.uid_next.saturating_sub(51);
-    }
-    let uids = c.uids_from(acc.last_uid + 1).await?;
-    let mut n = 0;
-    let start = acc.last_uid;
-    for uid in uids.into_iter().filter(|u| *u > start).take(200) {
-        if let Some(raw) = c.fetch(uid).await? {
-            let mut msg = format!("X-Wren-Account: {}\r\n", acc.email).into_bytes();
-            msg.extend_from_slice(&raw);
-            delivery::store_local(app, owner, &msg, &Verdict::default(), None).await?;
-            n += 1;
+    let email = acc.email.clone();
+    let mut n = pull(app, owner, &email, &mut c, "INBOX", None, (&mut acc.uid_validity, &mut acc.last_uid)).await?;
+    match c.junk_folder().await {
+        Ok(Some(junk)) => {
+            match pull(app, owner, &email, &mut c, &junk, Some(&acc.provider), (&mut acc.junk_validity, &mut acc.junk_last_uid)).await {
+                Ok(k) => n += k,
+                Err(e) => crate::warn!("spam folder {junk} of {email}: {e}"),
+            }
         }
-        acc.last_uid = uid;
+        Ok(None) => {}
+        Err(e) => crate::warn!("listing folders of {email}: {e}"),
     }
     c.logout().await;
     acc.imported += n as u64;
+    Ok(n)
+}
+
+/// Inbox mail goes through wren's own spam check; mail from the spam folder (`junk` = provider name) lands in Spam.
+async fn pull(
+    app: &Arc<App>,
+    owner: &str,
+    email: &str,
+    c: &mut Imap,
+    folder: &str,
+    junk: Option<&str>,
+    (validity, last): (&mut u32, &mut u32),
+) -> Res<usize> {
+    let m = c.select(folder).await?;
+    if m.uid_validity != *validity {
+        *validity = m.uid_validity;
+        *last = m.uid_next.saturating_sub(if junk.is_some() { 21 } else { 51 });
+    }
+    let start = *last;
+    let mut n = 0;
+    for uid in c.uids_from(start + 1).await?.into_iter().filter(|u| *u > start).take(200) {
+        if let Some(raw) = c.fetch(uid).await? {
+            let mut msg = format!("X-Wren-Account: {email}\r\n").into_bytes();
+            msg.extend_from_slice(&raw);
+            let cx = spam::Context { peer: None, fetched: true, helo: "", mail_from: "" };
+            let mut verdict = spam::check(app, &cx, &raw).await;
+            if let Some(provider) = junk {
+                let settings = app.settings();
+                let name = if provider.is_empty() { "the provider" } else { provider };
+                verdict.reasons.push(format!("in the spam folder at {name}"));
+                verdict.score = verdict.score.max(settings.spam.threshold);
+                if settings.spam.bayes {
+                    let _ = app.bayes.learn(&app.store, &raw, true).await;
+                }
+            }
+            delivery::store_local(app, owner, &msg, &verdict, junk.map(|_| "spam")).await?;
+            n += 1;
+        }
+        *last = uid;
+    }
     Ok(n)
 }
 
@@ -218,6 +257,8 @@ pub async fn sync_owner(app: &Arc<App>, owner: &str, only: Option<&str>) -> Res<
         if let Some(done) = list.iter().find(|a| a.id == cur.id) {
             cur.uid_validity = done.uid_validity;
             cur.last_uid = done.last_uid;
+            cur.junk_validity = done.junk_validity;
+            cur.junk_last_uid = done.junk_last_uid;
             cur.last_sync = done.last_sync;
             cur.last_error = done.last_error.clone();
             cur.imported = done.imported;

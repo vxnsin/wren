@@ -106,7 +106,7 @@ pub async fn store_local(app: &Arc<App>, mailbox: &str, msg: &[u8], verdict: &Ve
 pub async fn deliver(app: &Arc<App>, env: &Envelope, raw: &[u8]) -> Result<String, Refused> {
     let settings = app.settings();
     let verdict = if env.user.is_none() {
-        let cx = spam::Context { peer: env.peer, helo: &env.helo, mail_from: &env.from };
+        let cx = spam::Context { peer: env.peer, fetched: false, helo: &env.helo, mail_from: &env.from };
         spam::check(app, &cx, raw).await
     } else {
         Verdict::default()

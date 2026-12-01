@@ -26,6 +26,8 @@ impl Verdict {
 
 pub struct Context<'a> {
     pub peer: Option<IpAddr>,
+    /// Pulled from a linked account over IMAP: no SMTP session to judge, but the provider's own verdict.
+    pub fetched: bool,
     pub helo: &'a str,
     pub mail_from: &'a str,
 }
@@ -128,8 +130,11 @@ pub async fn check(app: &App, cx: &Context<'_>, raw: &[u8]) -> Verdict {
     }
 
     let helo = cx.helo.trim_matches(['[', ']']);
-    if helo.parse::<IpAddr>().is_ok() || !helo.contains('.') {
+    if !cx.fetched && (helo.parse::<IpAddr>().is_ok() || !helo.contains('.')) {
         v.add(0.8, "client did not greet with a host name");
+    }
+    if cx.fetched && provider_flagged(&h) {
+        v.add(s.spam.threshold.max(1.0), "marked as spam by the provider");
     }
 
     if let Some(ip) = cx.peer {
@@ -175,6 +180,12 @@ pub async fn check(app: &App, cx: &Context<'_>, raw: &[u8]) -> Verdict {
     }
     v.score = (v.score * 10.0).round() / 10.0;
     v
+}
+
+/// X-Spam-Flag / X-Spam-Status as SpamAssassin, GMX, web.de and others set them.
+fn provider_flagged(h: &[(String, String)]) -> bool {
+    let yes = |name: &str| mime::get(h, name).is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("yes"));
+    yes("x-spam-flag") || yes("x-spam-status") || yes("x-spam")
 }
 
 fn canonical(ip: IpAddr) -> IpAddr {

@@ -6,7 +6,7 @@ use tokio_rustls::TlsConnector;
 use crate::Res;
 use crate::wire::{Io, Wire};
 
-/// Just enough IMAP4rev1 to pull new mail out of an INBOX.
+/// Just enough IMAP4rev1 to pull new mail out of the INBOX and the spam folder.
 pub struct Imap {
     w: Wire,
     tag: u32,
@@ -44,6 +44,56 @@ pub fn quote(s: &str) -> String {
 fn bracket_num(text: &str, key: &str) -> Option<u32> {
     let i = text.find(key)? + key.len();
     text[i..].trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Reads one quoted string at the start of `s`, returning it and the rest.
+fn quoted(s: &str) -> Option<(String, &str)> {
+    let body = s.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut esc = false;
+    for (i, ch) in body.char_indices() {
+        match ch {
+            _ if esc => {
+                out.push(ch);
+                esc = false;
+            }
+            '\\' => esc = true,
+            '"' => return Some((out, &body[i + 1..])),
+            _ => out.push(ch),
+        }
+    }
+    None
+}
+
+/// Flags and name of one `* LIST` line; a name sent as a literal comes in `literals`.
+fn list_entry(r: &Response) -> Option<(String, String)> {
+    let rest = r.text.strip_prefix("* LIST ")?;
+    let (flags, after) = rest.split_once(')')?;
+    let after = after.trim_start();
+    let after = match quoted(after) {
+        Some((_, rest)) => rest,
+        None => after.split_once(' ').map_or("", |x| x.1),
+    }
+    .trim();
+    let name = match r.literals.first() {
+        Some(l) => String::from_utf8_lossy(l).into_owned(),
+        None => quoted(after).map_or_else(|| after.to_string(), |q| q.0),
+    };
+    Some((flags.to_ascii_lowercase(), name))
+}
+
+const JUNK_NAMES: [&str; 5] = ["spam", "junk", "junk e-mail", "junk email", "bulk mail"];
+
+/// The folder flagged \Junk (RFC 6154), else one with a usual spam folder name.
+pub fn pick_junk(list: &[Response]) -> Option<String> {
+    let entries: Vec<(String, String)> = list.iter().filter_map(list_entry).filter(|(f, _)| !f.contains("\\noselect")).collect();
+    if let Some((_, name)) = entries.iter().find(|(f, _)| f.contains("\\junk")) {
+        return Some(name.clone());
+    }
+    entries.into_iter().map(|(_, n)| n).find(|n| {
+        let leaf = n.rsplit(['/', '.']).next().unwrap_or(n).to_lowercase();
+        JUNK_NAMES.contains(&leaf.as_str())
+    })
 }
 
 async fn wrap(io: Box<dyn Io>, host: &str, verify: bool) -> Res<Box<dyn Io>> {
@@ -145,6 +195,10 @@ impl Imap {
         Ok(resp.into_iter().find_map(|r| r.literals.into_iter().next()))
     }
 
+    pub async fn junk_folder(&mut self) -> Res<Option<String>> {
+        Ok(pick_junk(&self.cmd("LIST \"\" \"*\"").await?))
+    }
+
     pub async fn logout(mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.cmd("LOGOUT")).await;
     }
@@ -161,6 +215,27 @@ mod tests {
         assert_eq!(literal_len(b"* 1 FETCH (UID 5)"), None);
         assert_eq!(quote(r#"pa"ss\w"#), r#""pa\"ss\\w""#);
         assert_eq!(bracket_num("* OK [UIDVALIDITY 1700] UIDs valid", "[UIDVALIDITY"), Some(1700));
+    }
+
+    fn resp(text: &str) -> Response {
+        Response { text: text.into(), literals: Vec::new() }
+    }
+
+    #[test]
+    fn finds_the_spam_folder() {
+        let gmail = [
+            resp(r#"* LIST (\HasNoChildren) "/" "INBOX""#),
+            resp(r#"* LIST (\HasChildren \Noselect) "/" "[Gmail]""#),
+            resp(r#"* LIST (\HasNoChildren \Junk) "/" "[Gmail]/Spam""#),
+        ];
+        assert_eq!(pick_junk(&gmail).as_deref(), Some("[Gmail]/Spam"));
+        let plain = [resp(r#"* LIST (\HasNoChildren) "." INBOX"#), resp(r#"* LIST (\HasNoChildren) "." INBOX.Junk"#)];
+        assert_eq!(pick_junk(&plain).as_deref(), Some("INBOX.Junk"));
+        let quoted = [resp(r#"* LIST () "/" "Junk E-Mail""#)];
+        assert_eq!(pick_junk(&quoted).as_deref(), Some("Junk E-Mail"));
+        let literal = [Response { text: r#"* LIST (\Junk) "/" {4} "#.into(), literals: vec![b"Spam".to_vec()] }];
+        assert_eq!(pick_junk(&literal).as_deref(), Some("Spam"));
+        assert_eq!(pick_junk(&[resp(r#"* LIST () "/" "Archive""#)]), None);
     }
 
     /// A scripted server: greeting, LOGIN, SELECT, SEARCH, FETCH with a literal.
