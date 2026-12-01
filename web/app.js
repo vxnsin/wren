@@ -111,18 +111,45 @@ const BIRDS = {
   star: BIRD.tail + BIRD.body + BIRD.beak + '<circle class="eye" cx="80" cy="24.5" r="3.2" fill="#1c1917"/>' + BIRD.wing + BIRD.legs +
     '<g class="prop"><path d="M104 -6 l3.2 6.6 7.2 1 -5.2 5 1.2 7.2 -6.4 -3.4 -6.4 3.4 1.2 -7.2 -5.2 -5 7.2 -1z" fill="#fbbf24"/>' +
     '<path d="M118 -4 l3 -3 M120 8 h4 M90 -6 l-3 -3" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/></g>',
-  read: BIRD.tail + BIRD.body + BIRD.eye + BIRD.wing + BIRD.legs + BIRD.beak +
-    '<g class="prop"><path d="M84 30 h28 v26 h-26 a2 2 0 0 1 -2 -2 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2"/>' +
-    '<path d="M89 36 h18 M89 41 h18 M89 46 h12 M89 51 h15" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/></g>',
+  // Empty mailbox, flag down, a cobweb; the wren whistles.
+  read: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
+    '<g class="notes" fill="#a8a29e"><circle cx="104" cy="14" r="2.6"/><path d="M106.4 14 V3 l5 2" fill="none" stroke="#a8a29e" stroke-width="1.8" stroke-linecap="round"/>' +
+    '<circle cx="114" cy="4" r="2.2"/><path d="M116 4 V-5 l4 1.6" fill="none" stroke="#a8a29e" stroke-width="1.6" stroke-linecap="round"/></g>' +
+    '<g class="prop"><rect x="123" y="52" width="6" height="28" rx="1.5" fill="#78716c"/>' +
+    '<path d="M108 54 V42 a11 11 0 0 1 11 -11 h14 a11 11 0 0 1 11 11 V54 z" fill="#a8a29e"/>' +
+    '<path d="M108 54 V42 a11 11 0 0 1 11 -11" fill="none" stroke="#78716c" stroke-width="2"/>' +
+    '<path d="M144 40 v12 h4 v-12 z" fill="#ea580c"/>' +
+    '<path d="M131 31 l6 7 M134 31 l2 9 M131 35 l7 2 M131 33 q3 1 4 4" fill="none" stroke="#f5f2ee" stroke-opacity=".55" stroke-width=".9"/>' +
+    '<path d="M86 80 h62" stroke="#a8a29e" stroke-opacity=".35" stroke-width="2.4" stroke-linecap="round"/></g>',
+  // The bell lies upside down and something is growing in it.
   bell: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
-    '<g class="prop ring"><path d="M100 76 h22 l-3 -4 v-10 a8 8 0 0 0 -16 0 v10 z" fill="#fbbf24"/><circle cx="111" cy="80" r="3" fill="#fbbf24"/><path d="M111 52 v-3" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/></g>',
+    '<g class="prop"><path d="M106 56 h30 l-4 5 v11 a11 11 0 0 1 -22 0 v-11 z" fill="#fbbf24"/>' +
+    '<path d="M106 56 h30" stroke="#d97706" stroke-width="2" stroke-linecap="round"/>' +
+    '<path d="M117 80 h8" stroke="#d97706" stroke-width="3" stroke-linecap="round"/></g>' +
+    '<g class="sprout"><path d="M121 56 v-14" fill="none" stroke="#16a34a" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<path d="M121 48 q-9 -1 -11 -9 q9 0 11 9 z" fill="#22c55e"/><path d="M121 44 q8 -3 10 -11 q-9 2 -10 11 z" fill="#16a34a"/></g>',
   plane: BIRD.tail + BIRD.body + BIRD.beak + '<circle class="eye" cx="80" cy="24.5" r="3.2" fill="#1c1917"/>' + BIRD.wing + BIRD.legs +
     '<g class="prop plane"><path d="M100 4 l24 -10 -8 24 -5 -8 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/><path d="M111 10 l13 -16" stroke="#a8a29e" stroke-width="2"/></g>' +
     '<path d="M86 18 q6 -6 12 -10" fill="none" stroke="#a8a29e" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>',
-  shield: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
-    '<g class="prop"><path d="M110 44 l12 4.5 v9 c0 8 -5.5 12.5 -12 15 c-6.5 -2.5 -12 -7 -12 -15 v-9 z" fill="#15803d"/><path d="M104.5 58 l4 4 7 -8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g>',
+  // An empty, tipped-over tin with crumbs; the wren is full.
+  shield: BIRD.tail + BIRD.body + BIRD.beak + BIRD.wing + BIRD.legs +
+    '<path d="M75 27.5 q4 -4.5 8 0" fill="none" stroke="#1c1917" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<path d="M68 38 q3 2 6 0" fill="none" stroke="#fde68a" stroke-opacity=".7" stroke-width="2" stroke-linecap="round"/>' +
+    '<g class="prop"><rect x="102" y="60" width="34" height="20" rx="4" fill="#a8a29e"/>' +
+    '<rect x="102" y="65" width="34" height="10" fill="#ea580c" fill-opacity=".85"/>' +
+    '<path d="M106 60 v20 M132 60 v20" stroke="#78716c" stroke-width="1.6"/>' +
+    '<ellipse cx="136" cy="70" rx="3" ry="10" fill="#78716c"/>' +
+    '<path d="M137 61 q12 -4 10 -16 q-1 -4 -5 -3" fill="none" stroke="#a8a29e" stroke-width="2.4" stroke-linecap="round"/>' +
+    '<circle cx="144" cy="79" r="1.6" fill="#d6a46a"/><circle cx="96" cy="79" r="1.3" fill="#d6a46a"/><circle cx="91" cy="80" r="1.8" fill="#d6a46a"/>' +
+    '<path d="M86 81 h62" stroke="#a8a29e" stroke-opacity=".35" stroke-width="2.4" stroke-linecap="round"/></g>',
+  // A clean bin that still sparkles.
   bin: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
-    '<g class="prop"><path d="M100 56 h22 M106 56 v-3 h10 v3 M102 56 l2 24 h14 l2 -24" fill="none" stroke="#a8a29e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>',
+    '<g class="prop"><path d="M108 48 h30 l-3.5 32 h-23 z" fill="#78716c"/>' +
+    '<path d="M116 54 l1 21 M123 54 v21 M130 54 l-1 21" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/>' +
+    '<rect x="105" y="43" width="36" height="6" rx="3" fill="#a8a29e"/>' +
+    '<path d="M86 81 h62" stroke="#a8a29e" stroke-opacity=".35" stroke-width="2.4" stroke-linecap="round"/></g>' +
+    '<g class="sparkle" fill="#fbbf24"><path d="M143 22 l2 6 6 2 -6 2 -2 6 -2 -6 -6 -2 6 -2z"/><path d="M106 26 l1.3 3.7 3.7 1.3 -3.7 1.3 -1.3 3.7 -1.3 -3.7 -3.7 -1.3 3.7 -1.3z"/>' +
+    '<path d="M128 30 l1 2.8 2.8 1 -2.8 1 -1 2.8 -1 -2.8 -2.8 -1 2.8 -1z"/></g>',
   tag: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
     '<g class="prop"><path d="M102 52 h14 l8 8 -8 8 h-14 z" fill="#fbbf24"/><circle cx="106.5" cy="60" r="2" fill="#1b1816"/></g>',
 };
@@ -131,16 +158,16 @@ const EMPTY = {
   inbox: ['sleep', 'All caught up.'],
   starred: ['star', 'No starred mail yet. Star a message to keep it here.'],
   newsletters: ['read', 'No newsletters. Nice and quiet.'],
-  notifications: ['bell', 'No notifications.'],
+  notifications: ['bell', 'No notifications. The bell has not rung in a while.'],
   sent: ['plane', 'Nothing sent yet.'],
-  spam: ['shield', 'No spam. The filter is keeping watch.'],
-  trash: ['bin', 'Trash is empty.'],
+  spam: ['shield', 'No spam. The filter ate it all.'],
+  trash: ['bin', 'Trash is empty. Spotless.'],
 };
 
 function bird(kind) {
   const wrap = document.createElement('span');
   wrap.className = 'bird-art ' + kind;
-  wrap.innerHTML = '<svg viewBox="-2 -12 130 100" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">' +
+  wrap.innerHTML = '<svg viewBox="-2 -12 156 100" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">' +
     '<stop offset="0" stop-color="#ea580c"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>' + (BIRDS[kind] || BIRDS.sit) + '</svg>';
   return wrap;
 }
