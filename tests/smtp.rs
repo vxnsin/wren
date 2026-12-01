@@ -286,4 +286,14 @@ async fn shared_mailboxes_follow_membership() {
     assert_eq!(http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&anna), None).await.0, 200);
     assert_eq!(http(&srv.web, "GET", "/api/mailbox?mailbox=team%40gmail.example", Some(&ben), None).await.0, 403);
     assert_eq!(http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&ben), None).await.0, 404);
+    assert_eq!(
+        http(&srv.web, "GET", &format!("/api/messages/{id}"), Some(&admin), None).await.0,
+        404,
+        "admins do not read shared mail they are not part of"
+    );
+    assert_eq!(
+        http(&srv.web, "GET", "/api/mailbox?mailbox=anna%40example.com", Some(&admin), None).await.0,
+        403,
+        "admins do not read personal mailboxes"
+    );
 }

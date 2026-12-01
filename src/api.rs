@@ -150,7 +150,8 @@ struct Caller {
 
 impl Caller {
     fn can(&self, mailbox: &str) -> bool {
-        self.admin || self.address.as_deref() == Some(mailbox)
+        // Admins manage the server, not other people's mail. Only the server token reaches every mailbox.
+        self.address.as_deref() == Some(mailbox) || (self.address.is_none() && self.admin)
     }
 
     /// Own mailbox, any for admins, plus shared accounts this caller is a member of.
@@ -315,7 +316,7 @@ async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -
             let list: Vec<Value> = accounts::load_shared(app)
                 .await?
                 .iter()
-                .filter(|s| c.admin || s.allows(&own))
+                .filter(|s| s.allows(&own))
                 .map(|s| json!({ "id": s.account.id, "email": s.account.email, "provider": s.account.provider }))
                 .collect();
             ok(json!(list))
@@ -703,7 +704,7 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     };
     let from = match (&external, &b.from, &c.address) {
         (Some((acc, _)), _, _) => acc.email.clone(),
-        (None, Some(f), Some(own)) if !c.admin && f.trim().to_ascii_lowercase() != *own => {
+        (None, Some(f), Some(own)) if f.trim().to_ascii_lowercase() != *own => {
             return Err(E(403, "you can only send as your own address".into()));
         }
         (None, Some(f), _) => f.trim().to_ascii_lowercase(),
