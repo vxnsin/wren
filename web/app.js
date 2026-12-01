@@ -680,13 +680,19 @@ function compose(pre) {
   const picker = h('input', { type: 'file', multiple: true, class: 'hide' });
   const drawChips = () => put(chips, ...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
     h('button', { type: 'button', title: 'Remove', onclick: () => { files.splice(i, 1); drawChips(); } }, icon('x')))));
-  picker.addEventListener('change', () => {
-    for (const f of picker.files) {
+  const addFiles = (list) => {
+    for (const f of list || []) {
+      if (!f || f.size === 0 && !f.type) continue;
+      const name = f.name && f.name !== 'image.png' ? f.name : 'pasted-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + ((f.type || 'image/png').split('/')[1] || 'bin');
       const reader = new FileReader();
-      reader.onload = () => { files.push({ filename: f.name, content_type: f.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '', size: f.size }); drawChips(); };
+      reader.onload = () => { files.push({ filename: name, content_type: f.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '', size: f.size }); drawChips(); };
       reader.readAsDataURL(f);
     }
-    picker.value = '';
+  };
+  picker.addEventListener('change', () => { addFiles(picker.files); picker.value = ''; });
+  text.addEventListener('paste', (e) => {
+    const pasted = [...(e.clipboardData ? e.clipboardData.files : [])];
+    if (pasted.length) { e.preventDefault(); addFiles(pasted); }
   });
   const own = (me.user.name ? me.user.name + ' ' : '') + '<' + me.user.address + '>';
   const external = (me.accounts || []).filter((a) => a.enabled);
@@ -732,10 +738,46 @@ function compose(pre) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) doSend(e);
     if (e.key === 'Escape') close();
   });
+  const sheet = overlay.querySelector('.sheet');
+  sheet.append(h('div', { class: 'dropzone' }, icon('clip'), 'Drop files to attach'));
+  let depth = 0;
+  sheet.addEventListener('dragenter', (e) => { if (hasFiles(e)) { e.preventDefault(); depth++; sheet.classList.add('dropping'); } });
+  sheet.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  sheet.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) sheet.classList.remove('dropping'); });
+  sheet.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    sheet.classList.remove('dropping');
+    addFiles(e.dataTransfer.files);
+  });
   document.body.append(overlay);
+  addFiles(pre.files);
   (pre.to ? text : to).focus();
   if (pre.to) text.setSelectionRange(0, 0);
 }
+
+function hasFiles(e) {
+  return !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+}
+
+// Files dropped anywhere outside the compose window start a new message with them attached.
+let pageDrag = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!me || !me.user.address || !hasFiles(e) || document.querySelector('.overlay')) return;
+  pageDrag++;
+  document.body.classList.add('page-drop');
+});
+window.addEventListener('dragleave', () => { pageDrag = Math.max(0, pageDrag - 1); if (!pageDrag) document.body.classList.remove('page-drop'); });
+window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  pageDrag = 0;
+  document.body.classList.remove('page-drop');
+  if (me && me.user.address && !document.querySelector('.overlay')) compose({ files: [...e.dataTransfer.files] });
+});
 
 // ---------- pages ----------
 

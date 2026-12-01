@@ -282,3 +282,17 @@ td.actions { text-align: right; white-space: nowrap; }
   .overlay { padding: 0; place-items: end stretch; }
   .sheet { border-radius: 18px 18px 0 0; max-height: 100vh; }
 }
+
+/* drag and drop */
+.sheet { position: relative; }
+.dropzone {
+  position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--panel) 88%, transparent);
+  display: none; place-items: center; align-content: center; gap: 10px; color: var(--accent-text); font-weight: 600; font-size: 15px; pointer-events: none; z-index: 2;
+}
+.dropzone svg.i { width: 28px; height: 28px; }
+.sheet.dropping .dropzone { display: grid; }
+body.page-drop::after {
+  content: "Drop files to start a new message"; position: fixed; inset: 12px; z-index: 60; pointer-events: none;
+  display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 18px;
+  background: color-mix(in srgb, var(--bg) 80%, transparent); color: var(--accent-text); font-size: 16px; font-weight: 600;
+}
