@@ -127,10 +127,15 @@ impl Files {
         tokio::fs::write(&tmp, raw).await?;
         tokio::fs::rename(&tmp, dir.join("new").join(&s.id)).await?;
         let mut map = self.index.lock().await;
+        // A new mailbox gets its index rebuilt from disk, which already holds this file
+        // with default metadata, so replace instead of skipping.
         let list = self.loaded(&mut map, &s.mailbox).await?;
-        if !list.iter().any(|x| x.id == s.id) {
-            let pos = list.iter().position(|x| x.id < s.id).unwrap_or(list.len());
-            list.insert(pos, s.clone());
+        match list.iter_mut().find(|x| x.id == s.id) {
+            Some(existing) => *existing = s.clone(),
+            None => {
+                let pos = list.iter().position(|x| x.id < s.id).unwrap_or(list.len());
+                list.insert(pos, s.clone());
+            }
         }
         let snapshot = list.clone();
         self.write_index(&s.mailbox, &snapshot).await
