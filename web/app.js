@@ -107,12 +107,12 @@ const BIRDS = {
     '<g class="glass" fill="none" stroke="#a8a29e" stroke-width="3" stroke-linecap="round"><circle cx="104" cy="44" r="9" fill="rgba(255,255,255,.12)"/><path d="M97 51 L89 60"/></g>',
   // An opened envelope, the letter peeking out, waiting to be read.
   letter: BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye + BIRD.wing + BIRD.legs +
-    '<g class="prop"><path d="M104 57 L123 42 L142 57" fill="#e7e5e4" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
-    '<rect x="104" y="56" width="38" height="24" rx="2.5" fill="#e7e5e4" stroke="#a8a29e" stroke-width="2"/>' +
-    '<g class="sheet"><rect x="109.5" y="36" width="27" height="32" rx="2" fill="#fff" stroke="#d6d3d1" stroke-width="1.5"/>' +
-    '<path d="M114.5 43.5 h17 M114.5 49 h17 M114.5 54.5 h10" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/></g>' +
-    '<path d="M104 59 L123 71 L142 59 V77.5 a2.5 2.5 0 0 1 -2.5 2.5 h-33 a2.5 2.5 0 0 1 -2.5 -2.5 z" fill="#f5f2ee" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
-    '<circle cx="123" cy="71" r="3.6" fill="#ea580c"/>' +
+    '<g class="prop"><path d="M106 80 a3 3 0 0 1 -3 -3 V56 L124 41 L145 56 V77 a3 3 0 0 1 -3 3 z" fill="#78716c" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
+    '<g class="sheet"><rect x="110" y="34" width="28" height="40" rx="2" fill="#fff"/>' +
+    '<path d="M115 41 h18 M115 46.5 h18 M115 52 h11" stroke="#a8a29e" stroke-width="2" stroke-linecap="round"/></g>' +
+    '<path d="M103 56 L124 70 L145 56 V77 a3 3 0 0 1 -3 3 H106 a3 3 0 0 1 -3 -3 Z" fill="#e7e5e4" stroke="#a8a29e" stroke-width="2" stroke-linejoin="round"/>' +
+    '<path d="M103 79 L119 66.5 M145 79 L129 66.5" stroke="#a8a29e" stroke-width="1.6" stroke-linecap="round"/>' +
+    '<circle cx="124" cy="70" r="3.6" fill="#ea580c"/>' +
     '<path d="M86 81 h62" stroke="#a8a29e" stroke-opacity=".35" stroke-width="2.4" stroke-linecap="round"/></g>',
   // Flying: no legs, the wing (with its two stripes) lifted.
   fly: '<g transform="rotate(-8 55 45)">' + BIRD.tail + BIRD.body + BIRD.beak + BIRD.eye +
