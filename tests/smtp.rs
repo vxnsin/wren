@@ -308,3 +308,101 @@ fn signature_sanitizer_strips_scripts_and_handlers() {
     );
     assert!(clean.contains("<b") && clean.contains("Luis") && clean.contains("https://x/logo.png"));
 }
+
+#[tokio::test]
+async fn domain_signature_goes_on_mail_from_people() {
+    let srv = start().await;
+    let (_, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "correct horse" }))).await;
+    let admin = login["token"].as_str().unwrap().to_string();
+    let (status, _) =
+        http(&srv.web, "PATCH", "/api/admin/users/admin@example.com", Some(&admin), Some(json!({ "name": "Ada", "title": "Boss" }))).await;
+    assert_eq!(status, 200);
+    let (status, _) = http(
+        &srv.web,
+        "POST",
+        "/api/admin/users",
+        Some(&admin),
+        Some(json!({ "address": "no-reply@example.com", "password": "long enough" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, list) = http(&srv.web, "GET", "/api/admin/signatures", Some(&admin), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["signatures"][0]["enabled"], false);
+    let html = "<b>{name}</b> {role} <a href=\"mailto:{email}\">{email}</a> {banner}<script>x()</script>";
+    let (status, saved) =
+        http(&srv.web, "PUT", "/api/admin/signatures/example.com", Some(&admin), Some(json!({ "enabled": true, "html": html }))).await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(!saved["html"].as_str().unwrap().contains("<script"));
+    let png = util::b64_encode(b"\x89PNG\r\n\x1a\nfake");
+    let (status, saved) = http(
+        &srv.web,
+        "PUT",
+        "/api/admin/signatures/example.com/banner",
+        Some(&admin),
+        Some(json!({ "content_type": "image/png", "data": png })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let banner = saved["banner_url"].as_str().unwrap().to_string();
+    assert!(banner.starts_with("https://mx.example.com/signature/example.com/banner?v="), "{banner}");
+    assert_eq!(http(&srv.web, "GET", "/signature/example.com/banner", None, None).await.0, 200);
+    let (status, preview) =
+        http(&srv.web, "POST", "/api/admin/signatures/example.com/preview", Some(&admin), Some(json!({ "address": "admin@example.com" })))
+            .await;
+    assert_eq!(status, 200);
+    assert!(preview["html"].as_str().unwrap().contains("<b>Ada</b> Boss"));
+
+    // Submission: a plain text mail becomes text plus HTML, both with the signature.
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO laptop", 250).await;
+    c.cmd(&format!("AUTH PLAIN {}", util::b64_encode(b"\0admin@example.com\0correct horse")), 235).await;
+    c.cmd("MAIL FROM:<admin@example.com>", 250).await;
+    c.cmd("RCPT TO:<friend@remote.example>", 250).await;
+    c.data("From: Ada <admin@example.com>\r\nTo: friend@remote.example\r\nSubject: Out\r\n\r\nhello").await;
+    let item = &srv.app.queue.list().await.unwrap()[0];
+    let raw = srv.app.queue.raw(&item.id).await.unwrap();
+    let p = wren::mime::parse(&raw);
+    assert!(p.text.as_deref().unwrap().contains("hello\r\n\r\n-- \r\nAda Boss admin@example.com"), "{:?}", p.text);
+    let body = p.html.unwrap();
+    assert!(body.contains("wren-signature") && body.contains(&banner), "{body}");
+    let sent = srv.app.store.list("admin@example.com", Some("sent"), 10, 0).await.unwrap();
+    let (_, copy) = srv.app.store.get(&sent[0].id).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&copy).contains("multipart/alternative"), "the Sent copy has it too");
+
+    // Replies that quote it, system senders and automatic mail stay as they are.
+    c.cmd("MAIL FROM:<admin@example.com>", 250).await;
+    c.cmd("RCPT TO:<admin@example.com>", 250).await;
+    c.data("From: admin@example.com\r\nTo: admin@example.com\r\nSubject: Re: Out\r\n\r\nok\r\n> -- \r\n> Ada Boss admin@example.com").await;
+    c.cmd("MAIL FROM:<admin@example.com>", 250).await;
+    c.cmd("RCPT TO:<admin@example.com>", 250).await;
+    c.data("From: admin@example.com\r\nTo: admin@example.com\r\nSubject: Away\r\nAuto-Submitted: auto-replied\r\n\r\nback monday").await;
+    c.cmd("QUIT", 221).await;
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO api", 250).await;
+    c.cmd(&format!("AUTH PLAIN {}", util::b64_encode(b"\0no-reply@example.com\0long enough")), 235).await;
+    c.cmd("MAIL FROM:<no-reply@example.com>", 250).await;
+    c.cmd("RCPT TO:<admin@example.com>", 250).await;
+    c.data("From: no-reply@example.com\r\nTo: admin@example.com\r\nSubject: Verify\r\n\r\ncode 123").await;
+    let received = srv.app.store.all("admin@example.com", 20).await.unwrap();
+    assert_eq!(received.iter().filter(|m| m.category != "sent").count(), 3);
+    for m in received.iter().filter(|m| m.category != "sent") {
+        let (_, raw) = srv.app.store.get(&m.id).await.unwrap().unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("multipart/alternative"), "{} got a signature", m.subject);
+    }
+
+    let (_, anna) =
+        http(&srv.web, "POST", "/api/admin/users", Some(&admin), Some(json!({ "address": "anna@example.com", "password": "long enough" })))
+            .await;
+    assert_eq!(anna["system"], false);
+    let (_, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "anna@example.com", "password": "long enough" }))).await;
+    let anna = login["token"].as_str().unwrap();
+    let (_, me) = http(&srv.web, "GET", "/api/me", Some(anna), None).await;
+    assert!(me["domain_signature"].as_str().unwrap().contains("anna@example.com"));
+    assert_eq!(
+        http(&srv.web, "PUT", "/api/admin/signatures/example.com", Some(anna), Some(json!({ "enabled": false, "html": "" }))).await.0,
+        403
+    );
+}
