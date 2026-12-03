@@ -32,7 +32,7 @@ The Docker image is about 6 MB compressed: one static binary on an empty base im
 
 ### Receives and sends mail
 
-SMTP on port 25 takes incoming mail. Your own mail clients send through submission on 587 (STARTTLS) or 465 (TLS). Outgoing mail goes straight to the recipient's MX or through a smarthost such as Mailgun, SES or your provider. It waits in a queue on disk that retries for up to 48 hours, and if delivery fails for good, the bounce lands in your inbox.
+SMTP on port 25 takes incoming mail. Your own mail clients send through submission on 587 (STARTTLS) or 465 (TLS). There an account can send only from its own address or from an alias that delivers to it; wren checks both MAIL FROM and the From header and refuses anything else with a 5xx. Outgoing mail goes straight to the recipient's MX or through a smarthost such as Mailgun, SES or your provider. It waits in a queue on disk that retries for up to 48 hours, and if delivery fails for good, the bounce lands in your inbox.
 
 ### Webmail
 

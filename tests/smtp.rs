@@ -81,10 +81,14 @@ impl Conn {
     }
 
     async fn data(&mut self, body: &str) -> String {
+        self.data_expect(body, 250).await
+    }
+
+    async fn data_expect(&mut self, body: &str, code: u16) -> String {
         self.cmd("DATA", 354).await;
         self.w.write_all(body.as_bytes()).await.unwrap();
         self.w.write_all(b"\r\n.\r\n").await.unwrap();
-        self.expect(250).await
+        self.expect(code).await
     }
 }
 
@@ -449,4 +453,45 @@ async fn admins_send_as_other_accounts_and_it_is_logged() {
     assert_eq!(log[0]["subject"], "Team news");
     assert_eq!(log[0]["message_id"].as_str().unwrap(), wren::mime::get(&h, "message-id").unwrap());
     assert_eq!(http(&srv.web, "GET", "/api/admin/audit/send-as", Some(&anna), None).await.0, 403);
+}
+
+#[tokio::test]
+async fn submission_only_sends_as_own_address_or_alias() {
+    let srv = start().await;
+    let (_, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "correct horse" }))).await;
+    let admin = login["token"].as_str().unwrap().to_string();
+    let (status, _) =
+        http(&srv.web, "POST", "/api/admin/users", Some(&admin), Some(json!({ "address": "anna@example.com", "password": "long enough" })))
+            .await;
+    assert_eq!(status, 200);
+    let mut s = srv.app.settings();
+    s.aliases.insert("team@example.com".into(), "anna@example.com".into());
+    srv.app.save_settings(s).await.unwrap();
+
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO laptop", 250).await;
+    c.cmd(&format!("AUTH PLAIN {}", util::b64_encode(b"\0anna@example.com\0long enough")), 235).await;
+    c.cmd("MAIL FROM:<admin@example.com>", 553).await;
+    c.cmd("MAIL FROM:<anna@example.com>", 250).await;
+    c.cmd("RCPT TO:<friend@remote.example>", 250).await;
+    let refused = c.data_expect("From: Boss <admin@example.com>\r\nTo: friend@remote.example\r\nSubject: Fake\r\n\r\nhi", 550).await;
+    assert!(refused.contains("From header"), "{refused}");
+    c.cmd("MAIL FROM:<team@example.com>", 250).await;
+    c.cmd("RCPT TO:<friend@remote.example>", 250).await;
+    c.data("From: Team <team@example.com>\r\nTo: friend@remote.example\r\nSubject: From the team\r\n\r\nhi").await;
+    c.cmd("MAIL FROM:<>", 250).await;
+    c.cmd("RCPT TO:<friend@remote.example>", 250).await;
+    c.data_expect("To: friend@remote.example\r\nSubject: No From\r\n\r\nhi", 550).await;
+    c.cmd("QUIT", 221).await;
+
+    let mut c = Conn::open(&srv.smtp).await;
+    c.cmd("EHLO laptop", 250).await;
+    c.cmd(&format!("AUTH PLAIN {}", util::b64_encode(b"\0admin@example.com\0correct horse")), 235).await;
+    c.cmd("MAIL FROM:<anna@example.com>", 553).await;
+    c.cmd("QUIT", 221).await;
+
+    let queue = srv.app.queue.list().await.unwrap();
+    assert_eq!(queue.len(), 1, "only the alias mail went out");
+    assert_eq!(queue[0].subject, "From the team");
 }

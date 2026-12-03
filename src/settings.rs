@@ -184,6 +184,12 @@ impl Settings {
         self.domains.iter().any(|d| d.eq_ignore_ascii_case(domain))
     }
 
+    /// A logged-in account may send as itself and as every alias that delivers to it.
+    pub fn may_send_as(&self, user: &str, addr: &str) -> bool {
+        let addr = addr.trim().to_ascii_lowercase();
+        addr == user || self.aliases.get(&addr).is_some_and(|targets| targets.split(',').any(|t| t.trim().eq_ignore_ascii_case(user)))
+    }
+
     pub fn max_message_bytes(&self) -> usize {
         (self.max_message_mb as usize).saturating_mul(1024 * 1024)
     }
@@ -264,6 +270,18 @@ mod tests {
         assert!(!blocked(&list, "other@shop.com"));
         assert!(blocked(&list, "x@news.example"));
         assert!(blocked(&list, "x@mail.news.example"));
+    }
+
+    #[test]
+    fn sends_as_own_address_and_aliases() {
+        let mut s = Settings::default();
+        s.aliases.insert("team@example.com".into(), "anna@example.com, ben@example.com".into());
+        s.aliases.insert("@example.com".into(), "anna@example.com".into());
+        assert!(s.may_send_as("anna@example.com", "Anna@Example.com"));
+        assert!(s.may_send_as("ben@example.com", "team@example.com"));
+        assert!(!s.may_send_as("carl@example.com", "team@example.com"));
+        assert!(!s.may_send_as("anna@example.com", "boss@example.com"), "a catch-all is no alias to send from");
+        assert!(!s.may_send_as("anna@example.com", ""));
     }
 
     #[test]
