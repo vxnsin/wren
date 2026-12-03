@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod api;
 pub mod app;
 pub mod archive;
+pub mod audit;
 pub mod auth;
 pub mod avatar;
 pub mod client;
