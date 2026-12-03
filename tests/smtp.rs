@@ -406,3 +406,47 @@ async fn domain_signature_goes_on_mail_from_people() {
         403
     );
 }
+
+#[tokio::test]
+async fn admins_send_as_other_accounts_and_it_is_logged() {
+    let srv = start().await;
+    let (_, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "admin@example.com", "password": "correct horse" }))).await;
+    let admin = login["token"].as_str().unwrap().to_string();
+    let (status, _) = http(
+        &srv.web,
+        "POST",
+        "/api/admin/users",
+        Some(&admin),
+        Some(json!({ "address": "anna@example.com", "password": "long enough", "name": "Anna" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (_, login) =
+        http(&srv.web, "POST", "/api/login", None, Some(json!({ "address": "anna@example.com", "password": "long enough" }))).await;
+    let anna = login["token"].as_str().unwrap().to_string();
+
+    let mail = |from: &str| json!({ "from": from, "to": ["friend@remote.example"], "subject": "Team news", "text": "hello" });
+    let (status, _) = http(&srv.web, "POST", "/api/send", Some(&anna), Some(mail("admin@example.com"))).await;
+    assert_eq!(status, 403, "only admins send as someone else");
+    let (status, _) = http(&srv.web, "POST", "/api/send", Some(&admin), Some(mail("ghost@example.com"))).await;
+    assert_eq!(status, 400, "the account has to exist");
+    let (status, sent) = http(&srv.web, "POST", "/api/send", Some(&admin), Some(mail("anna@example.com"))).await;
+    assert_eq!(status, 200, "{sent}");
+
+    let raw = srv.app.queue.raw(&srv.app.queue.list().await.unwrap()[0].id).await.unwrap();
+    let h = wren::mime::headers(&raw);
+    assert_eq!(wren::mime::get(&h, "from"), Some("Anna <anna@example.com>"));
+    assert_eq!(srv.app.store.list("anna@example.com", Some("sent"), 10, 0).await.unwrap().len(), 1, "Sent copy goes to Anna");
+    assert!(srv.app.store.list("admin@example.com", Some("sent"), 10, 0).await.unwrap().is_empty());
+
+    let (status, log) = http(&srv.web, "GET", "/api/admin/audit/send-as", Some(&admin), None).await;
+    assert_eq!(status, 200);
+    let log = log.as_array().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["admin"], "admin@example.com");
+    assert_eq!(log[0]["account"], "anna@example.com");
+    assert_eq!(log[0]["subject"], "Team news");
+    assert_eq!(log[0]["message_id"].as_str().unwrap(), wren::mime::get(&h, "message-id").unwrap());
+    assert_eq!(http(&srv.web, "GET", "/api/admin/audit/send-as", Some(&anna), None).await.0, 403);
+}

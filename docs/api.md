@@ -42,7 +42,7 @@ Errors come back as `{"error": "..."}` with a 4xx or 5xx status.
 }
 ```
 
-`from` defaults to the token's account. Admins and the server token may set any address on one of the server's domains. Instead of the fields above you can pass `"raw"` with a complete RFC 5322 message. The answer is `{"id": "...", "recipients": 1}`. Local recipients get the mail right away; everything else goes through the queue.
+`from` defaults to the token's account. The server token may set any address on one of the server's domains. A logged-in admin may set the address of any other active account; the mail then goes out with that account's name and signature, its copy lands in that account's Sent folder, and the send is recorded in the send-as log. Everyone else gets 403 for an address that is not their own. Instead of the fields above you can pass `"raw"` with a complete RFC 5322 message. The answer is `{"id": "...", "recipients": 1}`. Local recipients get the mail right away; everything else goes through the queue.
 
 ## Reading mail
 
@@ -100,6 +100,7 @@ Admins only.
 | POST | `/api/admin/queue/{id}/retry` | try again now |
 | DELETE | `/api/admin/queue/{id}` | drop |
 | GET | `/api/admin/dns?domain=example.com` | expected DNS records and what DNS returns right now |
+| GET | `/api/admin/audit/send-as?limit=200` | messages admins sent as another account, newest first: `time`, `admin`, `account`, `subject`, `message_id`, `recipients` |
 | GET | `/api/admin/signatures` | the signature of every domain, plus `default_html` |
 | PUT | `/api/admin/signatures/{domain}` | `{"enabled", "html", "banner_width"}` |
 | PUT, DELETE | `/api/admin/signatures/{domain}/banner` | upload `{"content_type", "data"}` (PNG, JPEG or GIF, base64, up to 512 KB) or remove it; served without login at `/signature/{domain}/banner` |

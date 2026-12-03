@@ -38,6 +38,8 @@ SMTP on port 25 takes incoming mail. Your own mail clients send through submissi
 
 Every account logs in with its address and password. Mail is sorted into Inbox, Newsletters, Notifications, Spam, Sent and Trash as it arrives, and you can add your own categories with rules like "from contains `github.com` goes to Dev". The reader shows HTML mail in a sandbox without scripts, blocks remote images until you allow them, and the compose window takes attachments. Right-click a message, or press and hold it on a phone, for its actions. The select button next to Reload, Ctrl- or Cmd-click and Shift-click pick several messages, and every bulk action can be undone. Pictures, PDFs and text files show a preview when you hover over them or click them.
 
+Admins get a From picker in the compose window and can write as any other account. That mail carries the account's name and signature, lands in its Sent folder, and goes into a send-as log under Server > Accounts with the admin, the account, the time, the subject and the Message-ID. The server checks the admin rights itself, so other accounts cannot do this over the API either.
+
 wren has no IMAP. Mail clients such as Thunderbird can send through it, and reading happens in the web panel, over the API, or in the [wren app](https://github.com/vxnsin/wren-app) for Windows, macOS, Linux, Android and iOS. The app has the same look, adds swipe gestures, notifications and a tray icon, and uses only your own login.
 
 ### Domain signature
