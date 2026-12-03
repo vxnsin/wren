@@ -1733,13 +1733,14 @@ async function adminSignature() {
   const people = users.filter((u) => u.address.endsWith('@' + cur.domain));
   const who = h('select', {}, people.length ? people.map((u) => h('option', { value: u.address, selected: u.address === me.user.address },
     (u.name ? u.name + ' · ' : '') + u.address + (u.system ? ' (system)' : ''))) : h('option', { value: '' }, 'Example person'));
-  const frame = h('iframe', { class: 'sig-frame', sandbox: '', title: 'Preview' });
+  // Same origin so the banner loads; scripts stay off without allow-scripts.
+  const frame = h('iframe', { class: 'sig-frame', sandbox: 'allow-same-origin', title: 'Preview' });
   const textOut = h('pre', { class: 'mono' });
   const previewNote = h('p', { class: 'muted', style: 'margin:8px 0 0' });
   const preview = debounce(async () => {
     try {
       const r = await api('POST', base + '/preview', { html: code.value, address: who.value || undefined, banner_width: +width.value || undefined });
-      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><base href="' + location.origin + '/"><style>body{margin:18px;font:14px/1.5 Arial,Helvetica,sans-serif;color:#1c1c1c;background:#fff}</style></head><body>' +
+      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:18px;font:14px/1.5 Arial,Helvetica,sans-serif;color:#1c1c1c;background:#fff}</style></head><body>' +
         '<p>Hi Anna,</p><p>thanks for the quick answer, see you on the server.</p>' + r.html + '</body></html>';
       textOut.textContent = r.text;
       previewNote.textContent = r.applies ? '' : r.address + ' is a system account, its mail goes out without the signature.';
