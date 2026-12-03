@@ -15,6 +15,7 @@ pub mod log;
 pub mod mime;
 pub mod queue;
 pub mod settings;
+pub mod signature;
 pub mod smtp;
 pub mod spam;
 pub mod store;

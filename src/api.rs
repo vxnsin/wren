@@ -154,6 +154,15 @@ async fn handle(app: Arc<App>, req: Request<Incoming>, peer: SocketAddr) -> Resp
         }
         return respond(404, "text/plain", b"no picture".to_vec());
     }
+    if let Some(domain) = path.strip_prefix("/signature/").and_then(|p| p.strip_suffix("/banner")) {
+        let domain = util::percent_decode(domain).to_ascii_lowercase();
+        if app.settings().is_local_domain(&domain) {
+            if let Some(p) = crate::signature::banner(&app, &domain).await {
+                return picture_response(&p, "public, max-age=31536000, immutable");
+            }
+        }
+        return respond(404, "text/plain", b"no banner".to_vec());
+    }
     if !path.starts_with("/api/") {
         if method != "GET" && method != "HEAD" {
             return respond(405, "text/plain", b"method not allowed".to_vec());
@@ -249,7 +258,7 @@ async fn caller(app: &App, bearer: Option<&str>) -> Option<Caller> {
 }
 
 fn user_json(u: &UserRecord) -> Value {
-    json!({ "address": u.address, "name": u.name, "admin": u.admin, "disabled": u.disabled, "created": u.created })
+    json!({ "address": u.address, "name": u.name, "title": u.title, "admin": u.admin, "system": u.system, "disabled": u.disabled, "created": u.created })
 }
 
 async fn route(cx: &Cx<'_>, method: &str, segs: &[&str], bearer: Option<&str>) -> R {
@@ -485,6 +494,7 @@ async fn setup(cx: &Cx<'_>) -> R {
         admin: true,
         disabled: false,
         created: util::now(),
+        ..Default::default()
     };
     app.store.put_user(&user).await?;
     app.finish_setup();
@@ -538,8 +548,10 @@ async fn me(cx: &Cx<'_>, c: &Caller) -> R {
     let u = app.store.get_user(addr).await?.ok_or_else(not_found)?;
     let prefs = app.prefs(addr).await;
     let update = if u.admin { crate::update::available(app).map(|r| r.version) } else { None };
+    let signature = crate::signature::for_user(app, &u).await.map(|r| r.html);
     ok(json!({
         "user": user_json(&u),
+        "domain_signature": signature,
         "has_avatar": crate::avatar::local(app, addr).await.is_some(),
         "prefs": prefs,
         "categories": categories(&prefs),
@@ -1197,6 +1209,10 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 name: String,
                 #[serde(default)]
                 admin: bool,
+                #[serde(default)]
+                title: String,
+                #[serde(default)]
+                system: bool,
             }
             let b: Body = parse(cx.body)?;
             let address = b.address.trim().to_ascii_lowercase();
@@ -1216,6 +1232,8 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 admin: b.admin,
                 disabled: false,
                 created: util::now(),
+                title: clean_line(&b.title)?.chars().take(80).collect(),
+                system: b.system,
             };
             app.store.put_user(&u).await?;
             ok(user_json(&u))
@@ -1227,6 +1245,8 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 admin: Option<bool>,
                 disabled: Option<bool>,
                 password: Option<String>,
+                title: Option<String>,
+                system: Option<bool>,
             }
             let b: Body = parse(cx.body)?;
             let mut u = app.store.get_user(addr).await?.ok_or_else(not_found)?;
@@ -1239,6 +1259,12 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             }
             if let Some(a) = b.admin {
                 u.admin = a;
+            }
+            if let Some(t) = b.title {
+                u.title = clean_line(&t)?.chars().take(80).collect();
+            }
+            if let Some(s) = b.system {
+                u.system = s;
             }
             if let Some(d) = b.disabled {
                 u.disabled = d;
@@ -1330,6 +1356,93 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             crate::dkim::save(app, domain, &k).await?;
             ok(json!({ "enabled": k.enabled }))
         }
+        ("GET", ["signatures"]) => {
+            let s = app.settings();
+            let mut out = Vec::new();
+            for d in &s.domains {
+                out.push(signature_json(&s, d, &crate::signature::load(app, d).await));
+            }
+            ok(json!({ "signatures": out, "default_html": crate::signature::DEFAULT_HTML }))
+        }
+        ("PUT", ["signatures", domain]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                enabled: bool,
+                html: String,
+                banner_width: Option<u32>,
+            }
+            let domain = local_domain(app, domain)?;
+            let b: Body = parse(cx.body)?;
+            let mut sig = crate::signature::load(app, &domain).await;
+            sig.enabled = b.enabled;
+            sig.html = sanitize_signature(&b.html);
+            if let Some(w) = b.banner_width {
+                sig.banner_width = w.clamp(50, 1200);
+            }
+            crate::signature::save(app, &domain, &sig).await?;
+            ok(signature_json(&app.settings(), &domain, &sig))
+        }
+        ("PUT", ["signatures", domain, "banner"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                content_type: String,
+                data: String,
+            }
+            let domain = local_domain(app, domain)?;
+            let b: Body = parse(cx.body)?;
+            if !crate::signature::allowed_banner(&b.content_type) {
+                return Err(bad("use a PNG, JPEG or GIF picture; Outlook shows neither WebP nor SVG"));
+            }
+            let bytes = util::b64_decode(&b.data).ok_or_else(|| bad("the picture is not base64"))?;
+            if bytes.len() > crate::signature::MAX_BANNER {
+                return Err(E(413, "the banner is larger than 512 KB".into()));
+            }
+            let pic = crate::avatar::Picture { content_type: b.content_type, data: util::b64_encode(&bytes), fetched: util::now() };
+            crate::signature::set_banner(app, &domain, Some(&pic)).await?;
+            let mut sig = crate::signature::load(app, &domain).await;
+            sig.banner_version = util::now().max(sig.banner_version + 1);
+            crate::signature::save(app, &domain, &sig).await?;
+            ok(signature_json(&app.settings(), &domain, &sig))
+        }
+        ("DELETE", ["signatures", domain, "banner"]) => {
+            let domain = local_domain(app, domain)?;
+            crate::signature::set_banner(app, &domain, None).await?;
+            let mut sig = crate::signature::load(app, &domain).await;
+            sig.banner_version = 0;
+            crate::signature::save(app, &domain, &sig).await?;
+            ok(signature_json(&app.settings(), &domain, &sig))
+        }
+        ("POST", ["signatures", domain, "preview"]) => {
+            #[derive(Deserialize)]
+            struct Body {
+                html: Option<String>,
+                address: Option<String>,
+                banner_width: Option<u32>,
+            }
+            let domain = local_domain(app, domain)?;
+            let b: Body = parse(cx.body)?;
+            let mut sig = crate::signature::load(app, &domain).await;
+            if let Some(h) = b.html {
+                sig.html = sanitize_signature(&h);
+            }
+            if let Some(w) = b.banner_width {
+                sig.banner_width = w.clamp(50, 1200);
+            }
+            let address = b.address.map(|a| a.trim().to_ascii_lowercase()).unwrap_or_default();
+            let user = match app.store.get_user(&address).await? {
+                Some(u) if util::domain_of(&u.address) == domain => u,
+                _ => UserRecord {
+                    address: format!("max@{domain}"),
+                    name: "Max Mustermann".into(),
+                    title: "Team".into(),
+                    ..Default::default()
+                },
+            };
+            // Same origin as the panel, so the preview shows the banner before DNS and proxy are in place.
+            let banner = (sig.banner_version != 0).then(|| format!("/signature/{domain}/banner?v={}", sig.banner_version));
+            let r = crate::signature::render(&sig, &domain, &user, banner.as_deref());
+            ok(json!({ "html": r.html, "text": r.text, "applies": crate::signature::for_people(&user), "address": user.address }))
+        }
         ("GET", ["queue"]) => ok(json!(app.queue.list().await?)),
         ("POST", ["queue", id, "retry"]) => {
             if app.queue.retry(id).await? {
@@ -1372,6 +1485,19 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
         }
         _ => Err(not_found()),
     }
+}
+
+fn local_domain(app: &App, domain: &str) -> Result<String, E> {
+    let d = domain.to_ascii_lowercase();
+    if app.settings().is_local_domain(&d) { Ok(d) } else { Err(not_found()) }
+}
+
+fn signature_json(s: &Settings, domain: &str, sig: &crate::signature::DomainSignature) -> Value {
+    json!({
+        "domain": domain, "enabled": sig.enabled, "html": sig.html, "banner_width": sig.banner_width,
+        "banner": (sig.banner_version != 0).then(|| format!("/signature/{domain}/banner?v={}", sig.banner_version)),
+        "banner_url": crate::signature::banner_url(s, domain, sig),
+    })
 }
 
 async fn dns_check(app: &App, s: &Settings, domain: &str) -> Value {

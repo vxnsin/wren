@@ -61,7 +61,7 @@ impl Summary {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct UserRecord {
     pub address: String,
     pub hash: String,
@@ -73,6 +73,12 @@ pub struct UserRecord {
     pub disabled: bool,
     #[serde(default)]
     pub created: i64,
+    /// Role or job title, e.g. "Developer"; shown in the domain signature.
+    #[serde(default)]
+    pub title: String,
+    /// Automatic sender (no-reply, newsletters): never gets the domain signature.
+    #[serde(default)]
+    pub system: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -454,8 +460,15 @@ pub(crate) mod tests {
         assert!(!store.delete(&a.id).await.unwrap());
         assert!(store.get(&a.id).await.unwrap().is_none());
 
-        let u =
-            UserRecord { address: "me@example.com".into(), hash: "h".into(), name: "Me".into(), admin: true, disabled: false, created: 1 };
+        let u = UserRecord {
+            address: "me@example.com".into(),
+            hash: "h".into(),
+            name: "Me".into(),
+            admin: true,
+            disabled: false,
+            created: 1,
+            ..Default::default()
+        };
         store.put_user(&u).await.unwrap();
         assert_eq!(store.get_user("me@example.com").await.unwrap().unwrap().name, "Me");
         assert_eq!(store.users().await.unwrap().len(), 1);

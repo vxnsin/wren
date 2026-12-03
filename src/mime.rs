@@ -490,6 +490,249 @@ pub fn compose(c: &Compose) -> Vec<u8> {
     m.into_bytes()
 }
 
+/// HTML to readable plain text: block ends become line breaks, tags go, entities are decoded.
+pub fn html_to_text(html: &str) -> String {
+    let html = html.replace(['\r', '\n'], " ");
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut rest = html.as_str();
+    let mut skip: Option<String> = None;
+    while let Some(lt) = rest.find('<') {
+        if skip.is_none() {
+            out.push_str(&rest[..lt]);
+        }
+        let Some(gt) = rest[lt..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
+        rest = &rest[lt + gt + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if let Some(s) = &skip {
+            if closing && *s == name {
+                skip = None;
+            }
+            continue;
+        }
+        match name.as_str() {
+            "style" | "script" | "head" | "title" if !closing => skip = Some(name),
+            "br" => out.push('\n'),
+            "li" if !closing => out.push_str("\n- "),
+            "p" | "div" | "tr" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "blockquote" if closing => {
+                out.push('\n')
+            }
+            "p" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => out.push('\n'),
+            "td" | "th" if !closing => out.push(' '),
+            _ => {}
+        }
+    }
+    if skip.is_none() {
+        out.push_str(rest);
+    }
+    let decoded = decode_entities(&out);
+    let mut lines: Vec<String> = Vec::new();
+    for line in decoded.split('\n') {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() && lines.last().is_none_or(|l| l.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let end = rest.char_indices().take(12).find(|(_, c)| *c == ';').map(|(i, _)| i);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "nbsp" => ' ',
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "middot" => '·',
+                "ndash" => '–',
+                "mdash" => '—',
+                _ => {
+                    let num = name.strip_prefix('#')?;
+                    let v = match num.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => num.parse().ok()?,
+                    };
+                    char::from_u32(v)?
+                }
+            };
+            Some((c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// What goes below the body of a message, e.g. a signature.
+pub struct Footer<'a> {
+    pub html: &'a str,
+    pub text: &'a str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    Plain,
+    Html,
+}
+
+struct BodyPart {
+    start: usize,
+    end: usize,
+    kind: BodyKind,
+}
+
+/// The first plain and first HTML body part. Err for messages that must stay byte for byte as they are.
+fn body_parts(raw: &[u8], entity: &[u8], depth: usize, out: &mut Vec<BodyPart>) -> Result<(), ()> {
+    if depth > 12 {
+        return Ok(());
+    }
+    let (head, body) = split_head(entity);
+    let h = headers(head);
+    let ct = ContentType::parse(get(&h, "content-type"));
+    if matches!(
+        ct.mime.as_str(),
+        "multipart/signed" | "multipart/encrypted" | "multipart/report" | "application/pkcs7-mime" | "application/x-pkcs7-mime"
+    ) {
+        return Err(());
+    }
+    if ct.mime.starts_with("multipart/") {
+        let Some(boundary) = ct.param("boundary") else { return Ok(()) };
+        for part in split_multipart(body, boundary) {
+            body_parts(raw, part, depth + 1, out)?;
+        }
+        return Ok(());
+    }
+    let disposition = get(&h, "content-disposition").unwrap_or("");
+    let disp = ContentType::parse(Some(if disposition.is_empty() { "inline" } else { disposition }));
+    if disp.mime == "attachment" || disp.param("filename").is_some() || ct.param("name").is_some() {
+        return Ok(());
+    }
+    let kind = match ct.mime.as_str() {
+        "text/plain" => BodyKind::Plain,
+        "text/html" => BodyKind::Html,
+        _ => return Ok(()),
+    };
+    if !out.iter().any(|p| p.kind == kind) {
+        let start = entity.as_ptr() as usize - raw.as_ptr() as usize;
+        out.push(BodyPart { start, end: start + entity.len(), kind });
+    }
+    Ok(())
+}
+
+/// Header lines of an entity without its Content-Type and Content-Transfer-Encoding, plus the decoded text.
+fn open_part(entity: &[u8], top: bool) -> (Vec<u8>, String) {
+    let (head, body) = split_head(entity);
+    let h = headers(head);
+    let ct = ContentType::parse(get(&h, "content-type"));
+    let data = match get(&h, "content-transfer-encoding").unwrap_or("7bit").trim().to_ascii_lowercase().as_str() {
+        "base64" => util::b64_decode(&String::from_utf8_lossy(body)).unwrap_or_default(),
+        "quoted-printable" => qp_decode(body, false),
+        _ => body.to_vec(),
+    };
+    let text = charset_decode(&data, ct.param("charset").unwrap_or("utf-8"));
+    let mut kept = Vec::with_capacity(head.len() + 20);
+    let mut keep = true;
+    for line in head.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with(b" ") && !line.starts_with(b"\t") {
+            let name = line.split(|&b| b == b':').next().unwrap_or(b"").trim_ascii().to_ascii_lowercase();
+            keep = name != b"content-type" && name != b"content-transfer-encoding";
+        }
+        if keep {
+            kept.extend_from_slice(line);
+            kept.extend_from_slice(b"\r\n");
+        }
+    }
+    if top && get(&h, "mime-version").is_none() {
+        kept.extend_from_slice(b"MIME-Version: 1.0\r\n");
+    }
+    (kept, text)
+}
+
+fn with_html_footer(html: &str, footer: &str) -> String {
+    match html.to_ascii_lowercase().rfind("</body>") {
+        Some(i) => format!("{}{footer}{}", &html[..i], &html[i..]),
+        None => format!("{html}{footer}"),
+    }
+}
+
+fn text_as_html(text: &str) -> String {
+    let lines: Vec<String> = text.trim_end().lines().map(|l| escape_html(l.trim_end_matches('\r'))).collect();
+    format!("<div>{}</div>", lines.join("<br>\r\n"))
+}
+
+/// Appends the footer to the message body. A message with only plain text or only HTML becomes
+/// multipart/alternative so both kinds of reader get it. None when nothing can be changed safely.
+pub fn add_footer(raw: &[u8], f: &Footer) -> Option<Vec<u8>> {
+    let mut parts = Vec::new();
+    body_parts(raw, raw, 0, &mut parts).ok()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let single = parts.len() == 1;
+    parts.sort_by_key(|p| std::cmp::Reverse(p.start));
+    let footer_text = String::from_utf8_lossy(&normalize_crlf(f.text.as_bytes())).into_owned();
+    let plain = |t: &str| format!("{}\r\n\r\n{footer_text}\r\n", t.trim_end());
+    let mut out = raw.to_vec();
+    for p in &parts {
+        let (mut ent, body) = open_part(&raw[p.start..p.end], p.start == 0);
+        let tail = match (p.kind, single) {
+            (BodyKind::Plain, false) => text_part("plain", &plain(&body)),
+            (BodyKind::Html, false) => text_part("html", &with_html_footer(&body, f.html)),
+            (kind, true) => {
+                let (text, html) = if kind == BodyKind::Plain {
+                    (plain(&body), with_html_footer(&text_as_html(&body), f.html))
+                } else {
+                    let html = with_html_footer(&body, f.html);
+                    (format!("{}\r\n", html_to_text(&html).replace('\n', "\r\n")), html)
+                };
+                let b = format!("alt-{:016x}", util::random_u64());
+                format!(
+                    "Content-Type: multipart/alternative; boundary=\"{b}\"\r\n\r\n--{b}\r\n{}--{b}\r\n{}--{b}--\r\n",
+                    text_part("plain", &text),
+                    text_part("html", &html)
+                )
+            }
+        };
+        ent.extend_from_slice(tail.as_bytes());
+        out.splice(p.start..p.end, ent);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +815,70 @@ mod tests {
     fn parses_qp_latin1() {
         let raw = b"Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nGr=FC=DFe";
         assert_eq!(parse(raw).text.as_deref(), Some("Grüße"));
+    }
+
+    const FOOTER: Footer = Footer { html: "<div id=\"sig\"><b>Luis</b></div>", text: "-- \nLuis" };
+
+    #[test]
+    fn html_to_text_keeps_lines() {
+        let t =
+            html_to_text("<table><tr><td><div>Luis</div><div>Dev &amp; Ops</div></td></tr><tr><td>a<br>b&nbsp;c &#64;x</td></tr></table>");
+        assert_eq!(t, "Luis\nDev & Ops\n\na\nb c @x");
+        assert_eq!(html_to_text("<style>p{}</style><p>Hi</p><p>there</p>"), "Hi\n\nthere");
+    }
+
+    #[test]
+    fn footer_turns_plain_into_alternative() {
+        let raw = b"Received: from x\r\nFrom: Luis <luis@velane.net>\r\nTo: a@b.c\r\nSubject: hi\r\n\r\nHello <you>\r\n";
+        let out = add_footer(raw, &FOOTER).unwrap();
+        let h = headers(&out);
+        assert_eq!(get(&h, "subject"), Some("hi"));
+        assert_eq!(get(&h, "mime-version"), Some("1.0"));
+        assert!(get(&h, "content-type").unwrap().starts_with("multipart/alternative"));
+        let p = parse(&out);
+        assert_eq!(p.text.as_deref(), Some("Hello <you>\r\n\r\n-- \r\nLuis\r\n"));
+        let html = p.html.unwrap();
+        assert!(html.starts_with("<div>Hello &lt;you&gt;</div>"));
+        assert!(html.ends_with("<div id=\"sig\"><b>Luis</b></div>"));
+    }
+
+    #[test]
+    fn footer_goes_into_both_alternatives_and_skips_attachments() {
+        let to = vec!["b@example.org".to_string()];
+        let att = vec![("a.txt".to_string(), "text/plain".to_string(), b"attached".to_vec())];
+        let raw = compose(&Compose {
+            hostname: "mx.example.com",
+            from: "a@example.com",
+            from_name: None,
+            to: &to,
+            cc: &[],
+            reply_to: None,
+            in_reply_to: None,
+            subject: "Hi",
+            text: Some("hello"),
+            html: Some("<html><body><p>hello</p></body></html>"),
+            attachments: &att,
+        });
+        let out = add_footer(&raw, &FOOTER).unwrap();
+        let p = parse(&out);
+        assert_eq!(p.text.as_deref(), Some("hello\r\n\r\n-- \r\nLuis\r\n"));
+        assert_eq!(p.html.as_deref(), Some("<html><body><p>hello</p><div id=\"sig\"><b>Luis</b></div></body></html>"));
+        assert_eq!(p.attachment(0).unwrap().1, b"attached");
+    }
+
+    #[test]
+    fn footer_gives_html_only_a_text_part() {
+        let raw = b"From: a@b.c\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>Gr=FC=DFe</p>";
+        let p = parse(&add_footer(raw, &FOOTER).unwrap());
+        assert_eq!(p.text.as_deref(), Some("Grüße\r\nLuis\r\n"));
+        assert_eq!(p.html.as_deref(), Some("<p>Grüße</p><div id=\"sig\"><b>Luis</b></div>"));
+    }
+
+    #[test]
+    fn footer_leaves_signed_mail_alone() {
+        let raw =
+            b"From: a@b.c\r\nContent-Type: multipart/signed; boundary=\"s\"\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nhi\r\n--s--\r\n";
+        assert!(add_footer(raw, &FOOTER).is_none());
     }
 
     #[test]
