@@ -23,7 +23,7 @@ pub enum Refused {
     Temp(String),
 }
 
-const NOTIFY_SENDERS: [&str; 12] = [
+pub const NOTIFY_SENDERS: [&str; 12] = [
     "noreply",
     "no-reply",
     "donotreply",
@@ -104,6 +104,9 @@ pub async fn store_local(app: &Arc<App>, mailbox: &str, msg: &[u8], verdict: &Ve
 }
 
 pub async fn deliver(app: &Arc<App>, env: &Envelope, raw: &[u8]) -> Result<String, Refused> {
+    // Added before queueing, so the DKIM signature made at send time covers it.
+    let signed = if env.user.is_some() { crate::signature::apply(app, raw).await } else { None };
+    let raw = signed.as_deref().unwrap_or(raw);
     let settings = app.settings();
     let verdict = if env.user.is_none() {
         let cx = spam::Context { peer: env.peer, fetched: false, helo: &env.helo, mail_from: &env.from };

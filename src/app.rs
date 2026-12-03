@@ -153,7 +153,15 @@ impl App {
         }
         let hash = hash_blocking(pw.clone()).await?;
         self.store
-            .put_user(&UserRecord { address: email.clone(), hash, name: String::new(), admin: true, disabled: false, created: util::now() })
+            .put_user(&UserRecord {
+                address: email.clone(),
+                hash,
+                name: String::new(),
+                admin: true,
+                disabled: false,
+                created: util::now(),
+                ..Default::default()
+            })
             .await?;
         let mut s = self.settings();
         let domain = util::domain_of(&email).to_string();

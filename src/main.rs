@@ -252,7 +252,15 @@ async fn user(path: Option<&Path>, args: &[String]) -> Res<()> {
             let hash = hash_blocking(read_password()?).await?;
             let admin = args.iter().any(|x| x == "--admin");
             store
-                .put_user(&UserRecord { address: a.clone(), hash, name: String::new(), admin, disabled: false, created: util::now() })
+                .put_user(&UserRecord {
+                    address: a.clone(),
+                    hash,
+                    name: String::new(),
+                    admin,
+                    disabled: false,
+                    created: util::now(),
+                    ..Default::default()
+                })
                 .await?;
             println!("created {a}{}", if admin { " (admin)" } else { "" });
             Ok(())

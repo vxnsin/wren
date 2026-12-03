@@ -619,7 +619,8 @@ function drawNav() {
   if (me.user.admin) {
     links.push(h('h6', {}, 'Server'),
       navLink('#/admin/overview', 'overview', 'Overview'), navLink('#/admin/users', 'users', 'Accounts'),
-      navLink('#/admin/domains', 'globe', 'Domains & DNS'), navLink('#/admin/delivery', 'relay', 'Delivery'),
+      navLink('#/admin/domains', 'globe', 'Domains & DNS'), navLink('#/admin/signature', 'compose', 'Signature'),
+      navLink('#/admin/delivery', 'relay', 'Delivery'),
       navLink('#/admin/spam', 'spam', 'Spam filter'), navLink('#/admin/webhooks', 'webhook', 'Webhooks'),
       navLink('#/admin/shared', 'users', 'Shared accounts'), navLink('#/admin/queue', 'queue', 'Queue'));
   }
@@ -1108,13 +1109,18 @@ function compose(pre) {
   const ccLine = h('div', { class: 'line hide' }, h('span', {}, 'Cc'), cc.el);
   const bccLine = h('div', { class: 'line hide' }, h('span', {}, 'Bcc'), bcc.el);
   const subject = h('input', { value: pre.subject || '' });
-  const sigHtml = me.prefs && me.prefs.signature_html ? me.prefs.signature_html : '';
-  const sig = !sigHtml && me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
+  // A domain signature is added by the server and replaces the personal one.
+  const domainSig = me.domain_signature || '';
+  const sigHtml = !domainSig && me.prefs && me.prefs.signature_html ? me.prefs.signature_html : '';
+  const sig = !domainSig && !sigHtml && me.prefs && me.prefs.signature ? '\n\n-- \n' + me.prefs.signature : '';
   const text = h('textarea', {}, (pre.text !== undefined ? sig + pre.text : sig));
   const withSig = h('input', { type: 'checkbox', checked: true });
   const sigPreview = sigHtml ? h('div', { class: 'sig-preview' },
     h('label', { class: 'check', style: 'margin:0 0 6px' }, withSig, 'Signature'), h('div', { class: 'sig-body' })) : null;
   if (sigPreview) sigPreview.querySelector('.sig-body').innerHTML = sigHtml;
+  const teamSig = domainSig ? h('div', { class: 'sig-preview' },
+    h('div', { class: 'muted', style: 'font-size:12px;margin-bottom:6px' }, 'Team signature, added when the mail goes out'), h('div', { class: 'sig-body' })) : null;
+  if (teamSig) teamSig.querySelector('.sig-body').innerHTML = domainSig;
   const chips = h('div', { class: 'chips' });
   const picker = h('input', { type: 'file', multiple: true, class: 'hide' });
   const drawChips = () => put(chips, ...files.map((f, i) => h('span', { class: 'chip' }, icon('clip'), f.filename, h('span', { class: 'muted' }, fmtSize(f.size)),
@@ -1145,6 +1151,7 @@ function compose(pre) {
     shared.map((s) => h('option', { value: s.id, selected: pre.account === s.id }, s.email + ' (shared)')));
   if (shared.length) external.push(...shared);
   if (!external.length) fromSelect.disabled = true;
+  if (teamSig) fromSelect.addEventListener('change', () => teamSig.classList.toggle('hide', !!fromSelect.value));
   const send = h('button', { class: 'btn primary' }, icon('sent'), 'Send');
   const close = () => overlay.remove();
   const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay && confirm('Discard this message?')) close(); } },
@@ -1156,7 +1163,7 @@ function compose(pre) {
           h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); cc.focus(); } }, 'Cc/Bcc'))),
         ccLine, bccLine,
         h('label', { class: 'line' }, h('span', {}, 'Subject'), subject),
-        text, sigPreview, chips, picker),
+        text, sigPreview, teamSig, chips, picker),
       h('footer', {}, send, h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, icon('clip'), 'Attach'),
         h('span', { class: 'grow' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Ctrl+Enter sends'))));
   const doSend = busy(send, async () => {
@@ -1414,7 +1421,8 @@ async function pageSettings() {
     h('div', { class: 'section' }, h('h3', {}, 'Password'), h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', {}, 'Current'), cur), h('label', { class: 'field' }, h('span', {}, 'New'), neu)), savePw),
     h('div', { class: 'section' }, h('h3', {}, 'Appearance'), seg),
     h('div', { class: 'section' }, h('h3', {}, 'Reading and writing'), h('label', { class: 'check' }, images, 'Always load remote images'),
-      h('div', { class: 'field' }, h('span', {}, 'Signature'), signature.el), saveReading),
+      h('div', { class: 'field' }, h('span', {}, 'Signature'), signature.el,
+        me.domain_signature ? h('small', {}, 'Your domain adds a team signature to the mail you send from here, so this one is left out.') : null), saveReading),
     h('div', { class: 'section' }, h('h3', {}, 'Categories'), h('p', {}, 'Your own categories next to Inbox, Newsletters and the rest.'), chipEditor(p.categories, 'e.g. Work'),
       h('h3', { style: 'margin-top:18px' }, 'Rules'), h('p', {}, 'Checked in order when mail arrives. The first match wins.'), rulesBox,
       h('h3', { style: 'margin-top:18px' }, 'Blocked senders'), h('p', {}, 'An address, or a domain such as @shop.example. Their mail goes to Trash.'), chipEditor(p.blocked, 'spam@shop.example or @shop.example'),
@@ -1551,6 +1559,7 @@ async function pageAdmin(sub) {
     if (sub === 'overview') return await adminOverview();
     if (sub === 'users') return await adminUsers();
     if (sub === 'domains') return await adminDomains();
+    if (sub === 'signature') return await adminSignature();
     if (sub === 'delivery') return await adminDelivery();
     if (sub === 'spam') return await adminSpam();
     if (sub === 'webhooks') return await adminWebhooks();
@@ -1633,20 +1642,24 @@ async function adminUsers() {
   const localPart = h('input', { placeholder: 'anna' });
   const domain = h('select', { style: 'width:auto' }, s.domains.map((d) => h('option', { value: d }, '@' + d)));
   const name = h('input', { placeholder: 'Anna Schmidt' });
+  const role = h('input', { placeholder: 'Developer' });
+  const isSystem = h('input', { type: 'checkbox' });
   const pw = h('input', { type: 'password', autocomplete: 'new-password' });
   const isAdmin = h('input', { type: 'checkbox' });
   const create = h('button', { class: 'btn primary' }, icon('plus'), 'Create account');
   create.addEventListener('click', busy(create, async () => {
-    await api('POST', 'admin/users', { address: localPart.value.trim() + '@' + domain.value, name: name.value, password: pw.value, admin: isAdmin.checked });
+    await api('POST', 'admin/users', { address: localPart.value.trim() + '@' + domain.value, name: name.value, title: role.value, password: pw.value, admin: isAdmin.checked, system: isSystem.checked });
     toast('Account created'); adminUsers();
   }));
   const act = (u, change, msg) => async () => { try { await api('PATCH', 'admin/users/' + encodeURIComponent(u.address), change); toast(msg); adminUsers(); } catch (e) { toast(e.message, true); } };
   page('Accounts', 'Everyone with a mailbox. Accounts log in to the web panel and to SMTP submission with their address and password.',
-    h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Name'), h('th', {}, ''), h('th', {}, ''))),
-      h('tbody', {}, users.map((u) => h('tr', {}, h('td', {}, u.address), h('td', {}, u.name),
-        h('td', {}, u.admin ? h('span', { class: 'badge accent' }, 'admin') : null, ' ', u.disabled ? h('span', { class: 'badge warn' }, 'disabled') : null),
+    h('div', { class: 'section tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Name'), h('th', {}, 'Role'), h('th', {}, ''), h('th', {}, ''))),
+      h('tbody', {}, users.map((u) => h('tr', {}, h('td', {}, u.address), h('td', {}, u.name), h('td', { class: 'muted' }, u.title),
+        h('td', {}, u.admin ? h('span', { class: 'badge accent' }, 'admin') : null, ' ', u.system ? h('span', { class: 'badge', title: 'Sends without the domain signature' }, 'system') : null, ' ', u.disabled ? h('span', { class: 'badge warn' }, 'disabled') : null),
         h('td', { class: 'actions' },
           h('button', { class: 'btn small', onclick: act(u, { admin: !u.admin }, u.admin ? 'Admin rights removed' : 'Now an admin') }, u.admin ? 'Remove admin' : 'Make admin'), ' ',
+          h('button', { class: 'btn small', title: 'Shown in the signature as {role}', onclick: () => { const t = prompt('Role of ' + u.address + ', e.g. Developer (empty removes it)', u.title || ''); if (t !== null) act(u, { title: t }, 'Role saved')(); } }, 'Role'), ' ',
+          h('button', { class: 'btn small', title: 'System accounts (no-reply, newsletters) send without the domain signature', onclick: act(u, { system: !u.system }, u.system ? 'Normal account again' : 'Marked as system account') }, u.system ? 'Not system' : 'System'), ' ',
           h('button', { class: 'btn small', onclick: act(u, { disabled: !u.disabled }, u.disabled ? 'Enabled' : 'Disabled') }, u.disabled ? 'Enable' : 'Disable'), ' ',
           h('button', { class: 'btn small', onclick: () => { const p = prompt('New password for ' + u.address + ' (at least 8 characters)'); if (p) act(u, { password: p }, 'Password set')(); } }, 'Password'), ' ',
           h('button', { class: 'btn small danger', onclick: async () => { if (!confirm('Delete ' + u.address + '? Their mail stays stored.')) return; try { await api('DELETE', 'admin/users/' + encodeURIComponent(u.address)); adminUsers(); } catch (e) { toast(e.message, true); } } }, 'Delete'))))))),
@@ -1655,7 +1668,9 @@ async function adminUsers() {
         h('label', { class: 'field' }, h('span', {}, 'Address'), h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { class: 'grow' }, localPart), domain)),
         h('label', { class: 'field' }, h('span', {}, 'Name'), name),
         h('label', { class: 'field' }, h('span', {}, 'Password'), pw),
-        h('label', { class: 'check', style: 'align-self:end;margin-bottom:22px' }, isAdmin, 'Admin')), create] : h('p', { class: 'muted' }, 'Add a domain first.')));
+        h('label', { class: 'field' }, h('span', {}, 'Role (optional)'), role),
+        h('div', { class: 'row', style: 'align-self:end;margin-bottom:14px' }, h('label', { class: 'check', style: 'margin:0' }, isAdmin, 'Admin'),
+          h('label', { class: 'check', style: 'margin:0', title: 'For no-reply and newsletter senders: no domain signature' }, isSystem, 'System account'))), create] : h('p', { class: 'muted' }, 'Add a domain first.')));
 }
 
 async function adminDomains() {
@@ -1697,6 +1712,87 @@ async function adminDomains() {
     h('p', { class: 'muted', style: 'margin-top:0' }, 'Also ask your hosting provider to set the reverse DNS (PTR) of the server IP to ', h('code', { class: 'mono' }, s.hostname), '.'),
     dnsBox);
   dnsInto(dnsBox);
+}
+
+const SIG_PLACEHOLDERS = [['{name}', 'Name of the account'], ['{username}', 'Part before the @'], ['{email}', 'Full address'], ['{domain}', 'The domain'],
+  ['{role}', 'Role, set under Accounts'], ['{banner}', 'The banner as an image'], ['{banner_url}', 'Address of the banner']];
+
+let sigDomain = null;
+async function adminSignature() {
+  const [data, users] = await Promise.all([api('GET', 'admin/signatures'), api('GET', 'admin/users')]);
+  if (!data.signatures.length) return page('Signature', null, h('p', { class: 'muted' }, 'Add a domain first.'));
+  const cur = data.signatures.find((d) => d.domain === sigDomain) || data.signatures[0];
+  sigDomain = cur.domain;
+  const base = 'admin/signatures/' + encodeURIComponent(cur.domain);
+  const domainSel = h('select', { style: 'width:auto', onchange: (e) => { sigDomain = e.target.value; adminSignature(); } },
+    data.signatures.map((d) => h('option', { value: d.domain, selected: d.domain === cur.domain }, d.domain)));
+  const enabled = h('input', { type: 'checkbox', checked: cur.enabled });
+  const code = h('textarea', { class: 'mono sig-code', rows: 16, spellcheck: 'false' });
+  code.value = cur.html;
+  const width = h('input', { type: 'number', min: 50, max: 1200, value: cur.banner_width, style: 'width:110px' });
+  const people = users.filter((u) => u.address.endsWith('@' + cur.domain));
+  const who = h('select', {}, people.length ? people.map((u) => h('option', { value: u.address, selected: u.address === me.user.address },
+    (u.name ? u.name + ' · ' : '') + u.address + (u.system ? ' (system)' : ''))) : h('option', { value: '' }, 'Example person'));
+  // Same origin so the banner loads; scripts stay off without allow-scripts.
+  const frame = h('iframe', { class: 'sig-frame', sandbox: 'allow-same-origin', title: 'Preview' });
+  const textOut = h('pre', { class: 'mono' });
+  const previewNote = h('p', { class: 'muted', style: 'margin:8px 0 0' });
+  const preview = debounce(async () => {
+    try {
+      const r = await api('POST', base + '/preview', { html: code.value, address: who.value || undefined, banner_width: +width.value || undefined });
+      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:18px;font:14px/1.5 Arial,Helvetica,sans-serif;color:#1c1c1c;background:#fff}</style></head><body>' +
+        '<p>Hi Anna,</p><p>thanks for the quick answer, see you on the server.</p>' + r.html + '</body></html>';
+      textOut.textContent = r.text;
+      previewNote.textContent = r.applies ? '' : r.address + ' is a system account, its mail goes out without the signature.';
+    } catch (e) { textOut.textContent = e.message; }
+  }, 250);
+  code.addEventListener('input', preview);
+  width.addEventListener('input', preview);
+  who.addEventListener('change', preview);
+  const insert = (p) => { const s = code.selectionStart, e = code.selectionEnd; code.setRangeText(p, s, e, 'end'); code.focus(); preview(); };
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  save.addEventListener('click', busy(save, async () => {
+    await api('PUT', base, { enabled: enabled.checked, html: code.value, banner_width: +width.value || undefined });
+    toast(enabled.checked ? 'Saved, new mail from ' + cur.domain + ' gets this signature' : 'Saved, the signature is off');
+    adminSignature();
+  }));
+  const pick = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif', class: 'hide' });
+  pick.addEventListener('change', () => {
+    const f = pick.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        await api('PUT', base + '/banner', { content_type: f.type, data: String(reader.result).split(',')[1] || '' });
+        toast('Banner uploaded');
+        adminSignature();
+      } catch (e) { toast(e.message, true); }
+    };
+    reader.readAsDataURL(f);
+  });
+  const bannerBox = h('div', { class: 'row', style: 'gap:14px;align-items:center' },
+    cur.banner ? h('img', { src: cur.banner, alt: 'Banner', class: 'sig-banner' }) : h('span', { class: 'muted' }, 'No banner yet.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => pick.click() }, icon('image'), cur.banner ? 'Replace' : 'Upload banner'),
+      cur.banner ? h('button', { class: 'btn danger', onclick: async () => { await api('DELETE', base + '/banner'); adminSignature(); } }, 'Remove') : null), pick);
+  page('Signature', 'One signature for everyone on a domain. wren adds it when the mail leaves, so it also shows up in mail sent from Outlook, Thunderbird or a phone.',
+    h('div', { class: 'section' },
+      h('div', { class: 'row', style: 'margin-bottom:12px' }, h('label', { class: 'field', style: 'margin:0' }, h('span', {}, 'Domain'), domainSel),
+        h('label', { class: 'check', style: 'align-self:end;margin:0 0 10px 14px' }, enabled, 'Add to outgoing mail')),
+      h('div', { class: 'note' }, h('div', { class: 'grow' }, 'Added to new mail and replies that accounts of this domain write in the webmail or send over SMTP (ports 587 and 465). Left out for system accounts (mark them under Accounts; no-reply@, notifications@ and similar count automatically), automatic replies, list and bulk mail, and replies that already contain it. Signed or encrypted mail stays untouched. The plain text version is made from the HTML.'))),
+    h('div', { class: 'section' }, h('h3', {}, 'Banner'),
+      h('p', {}, 'PNG, JPEG or GIF up to 512 KB. Upload it twice as wide as it is shown so it stays sharp on phones. Recipients load it from your own server' +
+        (cur.banner_url ? ':' : ', at the public address under Domains & DNS (or https://host name).'), cur.banner_url ? [' ', h('code', { class: 'mono' }, cur.banner_url)] : null),
+      bannerBox,
+      h('label', { class: 'field', style: 'margin-top:12px' }, h('span', {}, 'Shown width in pixels'), width)),
+    h('div', { class: 'section sig-layout' },
+      h('div', {}, h('h3', {}, 'HTML'),
+        h('div', { class: 'row', style: 'gap:6px;margin-bottom:8px' }, SIG_PLACEHOLDERS.map(([p, t]) => h('button', { class: 'btn small', type: 'button', title: t, onclick: () => insert(p) }, p))),
+        code,
+        h('div', { class: 'row', style: 'margin-top:10px' }, save,
+          h('button', { class: 'btn', type: 'button', onclick: () => { if (confirm('Replace the HTML with the default design?')) { code.value = data.default_html; preview(); } } }, 'Default design'))),
+      h('div', {}, h('div', { class: 'row', style: 'margin-bottom:8px' }, h('h3', { class: 'grow', style: 'margin:0' }, 'Preview'), who),
+        frame, previewNote, h('h3', { style: 'margin-top:14px' }, 'Plain text'), textOut)));
+  preview();
 }
 
 async function adminDelivery() {

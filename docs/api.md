@@ -93,13 +93,17 @@ Admins only.
 | POST | `/api/admin/update/check` | ask GitHub now, returns the same as `GET` |
 | POST | `/api/admin/update/apply` | download, verify and install the newest release, then restart |
 | GET, PUT | `/api/admin/settings` | hostname, domains, aliases, catch-all, relay, spam filter, webhooks, limits |
-| GET, POST | `/api/admin/users` | list, or create `{"address", "password", "name", "admin"}` |
-| PATCH | `/api/admin/users/{address}` | `{"name", "admin", "disabled", "password"}`, any subset |
+| GET, POST | `/api/admin/users` | list, or create `{"address", "password", "name", "admin", "title", "system"}` |
+| PATCH | `/api/admin/users/{address}` | `{"name", "admin", "disabled", "password", "title", "system"}`, any subset. `title` fills `{role}` in the domain signature; `system` accounts send without it |
 | DELETE | `/api/admin/users/{address}` | the account goes, its mail stays |
 | GET | `/api/admin/queue` | outgoing mail, pending and failed |
 | POST | `/api/admin/queue/{id}/retry` | try again now |
 | DELETE | `/api/admin/queue/{id}` | drop |
 | GET | `/api/admin/dns?domain=example.com` | expected DNS records and what DNS returns right now |
+| GET | `/api/admin/signatures` | the signature of every domain, plus `default_html` |
+| PUT | `/api/admin/signatures/{domain}` | `{"enabled", "html", "banner_width"}` |
+| PUT, DELETE | `/api/admin/signatures/{domain}/banner` | upload `{"content_type", "data"}` (PNG, JPEG or GIF, base64, up to 512 KB) or remove it; served without login at `/signature/{domain}/banner` |
+| POST | `/api/admin/signatures/{domain}/preview` | `{"html", "address", "banner_width"}`, all optional; returns the rendered `html` and `text` |
 | POST | `/api/admin/webhooks/test` | `{"id"}`, sends a `test` event |
 
 The relay password comes back as `********`. Sending that value back in `PUT /api/admin/settings` keeps the stored one.
