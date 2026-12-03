@@ -368,8 +368,12 @@ impl Session {
                 }
             }
         }
-        if self.user.is_some() && !s.is_local_domain(util::domain_of(&addr)) {
-            return self.reply(553, "5.7.1 You can only send from your own domains").await;
+        if let Some(user) = &self.user {
+            // The null sender stays allowed for bounces and auto-replies; the From header is checked after DATA.
+            if !addr.is_empty() && !s.may_send_as(user, &addr) {
+                crate::warn!("{}: {user} tried MAIL FROM:<{addr}>", self.peer);
+                return self.reply(553, "5.7.1 You can only send from your own address or one of your aliases").await;
+            }
         }
         self.from = Some(addr);
         self.reply(250, "2.1.0 OK").await
@@ -440,6 +444,14 @@ impl Session {
         if too_big {
             self.reset();
             return self.reply(552, "5.3.4 Message too big").await;
+        }
+        if let Some(user) = &self.user {
+            let header = crate::mime::address_in(crate::mime::get(&crate::mime::headers(&body), "from").unwrap_or(""));
+            if !self.app.settings().may_send_as(user, &header) {
+                crate::warn!("{}: {user} tried to send with From: <{header}>", self.peer);
+                self.reset();
+                return self.reply(550, "5.7.1 The From header must be your own address or one of your aliases").await;
+            }
         }
         let from = self.from.clone().unwrap_or_default();
         let hostname = self.app.settings().hostname;
