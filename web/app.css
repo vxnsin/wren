@@ -382,3 +382,15 @@ body.page-drop::after {
   .preview-card { height: 100%; border-radius: 0; }
 }
 .card.go a.btn { text-decoration: none; color: var(--text); }
+
+.sig-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.sig-code { min-height: 320px; line-height: 1.45; white-space: pre; }
+.sig-frame { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.sig-banner { max-width: 240px; max-height: 80px; border-radius: 6px; border: 1px solid var(--line); }
+@media (max-width: 900px) { .sig-layout { grid-template-columns: 1fr; } }
+
+.sig-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.sig-code { min-height: 320px; line-height: 1.45; white-space: pre; }
+.sig-frame { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.sig-banner { max-width: 240px; max-height: 80px; border-radius: 6px; border: 1px solid var(--line); }
+@media (max-width: 900px) { .sig-layout { grid-template-columns: 1fr; } }
