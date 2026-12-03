@@ -1151,14 +1151,30 @@ function compose(pre) {
     shared.map((s) => h('option', { value: s.id, selected: pre.account === s.id }, s.email + ' (shared)')));
   if (shared.length) external.push(...shared);
   if (!external.length) fromSelect.disabled = true;
-  if (teamSig) fromSelect.addEventListener('change', () => teamSig.classList.toggle('hide', !!fromSelect.value));
+  const asNote = h('div', { class: 'note accent hide', style: 'margin:0 0 10px' });
+  const sendingAs = () => fromSelect.value.startsWith('as:') ? fromSelect.value.slice(3) : null;
+  fromSelect.addEventListener('change', () => {
+    const as = sendingAs();
+    if (teamSig) teamSig.classList.toggle('hide', !!fromSelect.value);
+    asNote.classList.toggle('hide', !as);
+    if (as) put(asNote, h('div', { class: 'grow' }, 'You write as ', h('b', {}, as), '. The mail gets their signature, lands in their Sent folder and is recorded in the send-as log.'));
+  });
+  // Admins may send as any other account; the server checks this again.
+  if (me.user.admin) {
+    api('GET', 'admin/users').then((users) => {
+      const others = users.filter((u) => u.address !== me.user.address && !u.disabled);
+      if (!others.length) return;
+      fromSelect.append(h('optgroup', { label: 'Send as (admin)' }, others.map((u) => h('option', { value: 'as:' + u.address }, (u.name ? u.name + ' <' + u.address + '>' : u.address)))));
+      fromSelect.disabled = false;
+    }).catch(() => {});
+  }
   const send = h('button', { class: 'btn primary' }, icon('sent'), 'Send');
   const close = () => overlay.remove();
   const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay && confirm('Discard this message?')) close(); } },
     h('div', { class: 'sheet', role: 'dialog', 'aria-label': 'New message' },
       h('header', {}, h('b', {}, pre.subject ? pre.subject : 'New message'), h('button', { class: 'btn small icon ghost', title: 'Close', onclick: close }, icon('x'))),
       h('div', { class: 'form' },
-        h('label', { class: 'line' }, h('span', {}, 'From'), fromSelect),
+        h('label', { class: 'line' }, h('span', {}, 'From'), fromSelect), asNote,
         h('div', { class: 'line' }, h('span', {}, 'To'), h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:start' }, h('div', { class: 'grow' }, to.el),
           h('button', { class: 'btn small ghost', type: 'button', onclick: () => { ccLine.classList.remove('hide'); bccLine.classList.remove('hide'); cc.focus(); } }, 'Cc/Bcc'))),
         ccLine, bccLine,
@@ -1169,14 +1185,14 @@ function compose(pre) {
   const doSend = busy(send, async () => {
     const body = { to: to.values(), cc: cc.values(), bcc: bcc.values(), subject: subject.value, text: text.value,
       attachments: files.map(({ filename, content_type, data }) => ({ filename, content_type, data })) };
-    if (sigHtml && withSig.checked) {
+    if (sigHtml && withSig.checked && !sendingAs()) {
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const sigText = sigPreview.querySelector('.sig-body').innerText;
       body.html = '<div style="white-space:pre-wrap">' + esc(text.value) + '</div><br><div>-- </div>' + sigHtml;
       body.text = text.value + '\n\n-- \n' + sigText;
     }
     if (pre.in_reply_to) body.in_reply_to = pre.in_reply_to;
-    if (fromSelect.value) body.account = fromSelect.value;
+    if (sendingAs()) body.from = sendingAs(); else if (fromSelect.value) body.account = fromSelect.value;
     if (!body.to.length && !body.cc.length && !body.bcc.length) throw new Error('Add a recipient');
     // Hold the message for a few seconds so Undo can bring the window back unchanged.
     overlay.style.display = 'none';
@@ -1638,7 +1654,7 @@ async function adminOverview() {
 }
 
 async function adminUsers() {
-  const [users, s] = await Promise.all([api('GET', 'admin/users'), loadAdminSettings()]);
+  const [users, s, sentAs] = await Promise.all([api('GET', 'admin/users'), loadAdminSettings(), api('GET', 'admin/audit/send-as?limit=100').catch(() => [])]);
   const localPart = h('input', { placeholder: 'anna' });
   const domain = h('select', { style: 'width:auto' }, s.domains.map((d) => h('option', { value: d }, '@' + d)));
   const name = h('input', { placeholder: 'Anna Schmidt' });
@@ -1670,7 +1686,12 @@ async function adminUsers() {
         h('label', { class: 'field' }, h('span', {}, 'Password'), pw),
         h('label', { class: 'field' }, h('span', {}, 'Role (optional)'), role),
         h('div', { class: 'row', style: 'align-self:end;margin-bottom:14px' }, h('label', { class: 'check', style: 'margin:0' }, isAdmin, 'Admin'),
-          h('label', { class: 'check', style: 'margin:0', title: 'For no-reply and newsletter senders: no domain signature' }, isSystem, 'System account'))), create] : h('p', { class: 'muted' }, 'Add a domain first.')));
+          h('label', { class: 'check', style: 'margin:0', title: 'For no-reply and newsletter senders: no domain signature' }, isSystem, 'System account'))), create] : h('p', { class: 'muted' }, 'Add a domain first.')),
+    h('div', { class: 'section tablewrap' }, h('h3', {}, 'Sent as another account'),
+      h('p', {}, 'Every message an admin wrote in the name of another account from the webmail, newest first.'),
+      sentAs.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'Admin'), h('th', {}, 'As'), h('th', {}, 'Subject'), h('th', {}, 'Message-ID'))),
+        h('tbody', {}, sentAs.map((e) => h('tr', {}, h('td', { class: 'muted' }, fmtFull(e.time)), h('td', {}, e.admin), h('td', {}, e.account), h('td', {}, e.subject || '(no subject)'),
+          h('td', { class: 'mono muted' }, e.message_id))))) : h('p', { class: 'muted' }, 'Nothing yet.')));
 }
 
 async function adminDomains() {

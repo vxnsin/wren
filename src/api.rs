@@ -828,10 +828,23 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
         (Some(_), None) => return Err(bad("this token has no accounts")),
         _ => None,
     };
+    // Admins may write in the name of another account; enforced here, the panel only offers it.
+    let mut send_as: Option<UserRecord> = None;
     let from = match (&external, &b.from, &c.address) {
         (Some((acc, _)), _, _) => acc.email.clone(),
         (None, Some(f), Some(own)) if f.trim().to_ascii_lowercase() != *own => {
-            return Err(E(403, "you can only send as your own address".into()));
+            if !c.admin {
+                return Err(E(403, "you can only send as your own address".into()));
+            }
+            let target = f.trim().to_ascii_lowercase();
+            match app.store.get_user(&target).await? {
+                Some(u) if !u.disabled => send_as = Some(u),
+                _ => return Err(bad(format!("there is no active account {target}"))),
+            }
+            if b.raw.is_some() {
+                return Err(bad("sending as another account needs a composed message, not raw"));
+            }
+            target
         }
         (None, Some(f), _) => f.trim().to_ascii_lowercase(),
         (None, None, Some(own)) => own.clone(),
@@ -862,7 +875,12 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
             mime::compose(&mime::Compose {
                 hostname: &s.hostname,
                 from: &from,
-                from_name: b.from_name.as_deref().map(clean_line).transpose()?,
+                from_name: b
+                    .from_name
+                    .as_deref()
+                    .map(clean_line)
+                    .transpose()?
+                    .or(send_as.as_ref().map(|u| u.name.as_str()).filter(|n| !n.is_empty())),
                 to: &to,
                 cc: &cc,
                 reply_to,
@@ -890,6 +908,21 @@ async fn send(cx: &Cx<'_>, c: &Caller) -> R {
     match delivery::deliver(app, &env, &raw).await {
         Ok(id) => {
             crate::info!("api: <{from}> sent to {} recipient(s), id {id}", rcpts.len());
+            if let (Some(target), Some(admin)) = (&send_as, &c.address) {
+                let h = mime::headers(&raw);
+                let entry = crate::audit::SendAs {
+                    time: util::now(),
+                    admin: admin.clone(),
+                    account: target.address.clone(),
+                    subject: mime::decode_words(mime::get(&h, "subject").unwrap_or("")),
+                    message_id: mime::get(&h, "message-id").unwrap_or("").to_string(),
+                    recipients: rcpts.len(),
+                };
+                crate::info!("api: admin {admin} sent as {}, {}", target.address, entry.message_id);
+                if let Err(e) = crate::audit::record(app, entry).await {
+                    crate::error!("could not write the send-as audit entry for {}: {e}", target.address);
+                }
+            }
             ok(json!({ "id": id, "recipients": rcpts.len() }))
         }
         Err(Refused::Reject(m)) => Err(bad(m)),
@@ -1355,6 +1388,10 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             k.enabled = b.enabled;
             crate::dkim::save(app, domain, &k).await?;
             ok(json!({ "enabled": k.enabled }))
+        }
+        ("GET", ["audit", "send-as"]) => {
+            let limit: usize = cx.q("limit").and_then(|v| v.parse().ok()).unwrap_or(200).clamp(1, 5000);
+            ok(json!(crate::audit::list(app, limit).await?))
         }
         ("GET", ["signatures"]) => {
             let s = app.settings();
