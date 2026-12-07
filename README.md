@@ -46,7 +46,7 @@ wren has no IMAP. Mail clients such as Thunderbird can send through it, and read
 
 An admin sets one HTML signature per domain under Server > Signature. wren adds it as the mail leaves, so it appears whether someone writes in the webmail or sends from Thunderbird, Outlook or a phone through port 587 or 465, and the DKIM signature covers it. Placeholders are filled in per sender: `{name}`, `{username}`, `{email}`, `{domain}`, `{role}` (set per account under Accounts) and `{banner}`. wren stores the banner and serves it from your own server, where recipients load it. The plain text version is made from the HTML, and a live preview shows the result for any account of the domain.
 
-System accounts don't get it (mark them under Accounts; `no-reply@`, `notifications@` and similar count as system on their own), and neither do automatic replies, list and bulk mail, signed or encrypted mail, or replies that already quote it.
+Each domain has a list of senders that never get it: full addresses like `news@example.com`, local parts like `no-reply@` or patterns like `*-bot@`. A `+tag` is ignored, so `no-reply@` also covers `no-reply+reset@`. The From address of the mail decides. System accounts don't get it either (mark them under Accounts; `no-reply@`, `noreply@`, `notifications@` and similar count as system on their own, also with `_` or `.` instead of `-`), and neither do automatic replies, list and bulk mail, signed or encrypted mail, or replies that already quote it.
 
 ### Spam filter
 

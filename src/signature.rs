@@ -31,11 +31,99 @@ pub struct DomainSignature {
     pub banner_width: u32,
     /// Changes with every upload so mail clients fetch the new picture; 0 means no banner.
     pub banner_version: i64,
+    /// Senders that never get the signature: full addresses, `no-reply@` or `*-bot@`.
+    pub exclude: Vec<String>,
 }
 
 impl Default for DomainSignature {
     fn default() -> Self {
-        Self { enabled: false, html: DEFAULT_HTML.into(), banner_width: 480, banner_version: 0 }
+        Self { enabled: false, html: DEFAULT_HTML.into(), banner_width: 480, banner_version: 0, exclude: Vec::new() }
+    }
+}
+
+pub const MAX_EXCLUDE: usize = 200;
+
+/// Cleans the exclusion list an admin typed: lower case, no duplicates, only patterns for `domain`.
+pub fn clean_exclude(domain: &str, input: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in input {
+        let p = raw.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            continue;
+        }
+        let (local, dom) = p.split_once('@').unwrap_or((p.as_str(), ""));
+        let odd = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';' | '"');
+        if local.is_empty() || dom.contains('@') || p.chars().any(odd) {
+            return Err(format!("\"{}\" is not an address or a pattern like no-reply@ or *-bot@", raw.trim()));
+        }
+        if !dom.is_empty() && !dom.contains('*') && dom != domain {
+            return Err(format!("{p} is not an address of {domain}"));
+        }
+        let p = if dom.is_empty() { format!("{local}@") } else { p.clone() };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.len() > MAX_EXCLUDE {
+        return Err(format!("the exclusion list takes at most {MAX_EXCLUDE} entries"));
+    }
+    Ok(out)
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while j < t.len() {
+        if i < p.len() && p[i] == b'*' {
+            star = Some((i, j));
+            i += 1;
+        } else if i < p.len() && p[i] == t[j] {
+            i += 1;
+            j += 1;
+        } else if let Some((si, sj)) = star {
+            i = si + 1;
+            j = sj + 1;
+            star = Some((si, sj + 1));
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|&c| c == b'*')
+}
+
+/// The local part without a `+tag`, so no-reply+reset@ counts as no-reply@.
+fn base_local(local: &str) -> &str {
+    local.split('+').next().unwrap_or(local)
+}
+
+/// True when `address` matches one of the patterns; a pattern without a domain matches any domain.
+pub fn excluded(patterns: &[String], address: &str) -> bool {
+    let address = address.trim().to_ascii_lowercase();
+    let (local, domain) = address.rsplit_once('@').unwrap_or((address.as_str(), ""));
+    patterns.iter().any(|p| {
+        let (pl, pd) = p.split_once('@').unwrap_or((p.as_str(), ""));
+        (pd.is_empty() || glob(pd, domain)) && (glob(pl, local) || glob(pl, base_local(local)))
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Skip {
+    Off,
+    System,
+    Excluded,
+}
+
+/// Whether mail from `user` gets this domain signature, and if not, why.
+pub fn decide(sig: &DomainSignature, user: &UserRecord) -> Result<(), Skip> {
+    if !sig.enabled || sig.html.trim().is_empty() {
+        Err(Skip::Off)
+    } else if !for_people(user) {
+        Err(Skip::System)
+    } else if excluded(&sig.exclude, &user.address) {
+        Err(Skip::Excluded)
+    } else {
+        Ok(())
     }
 }
 
@@ -143,8 +231,10 @@ fn wanted(h: &[(String, String)]) -> bool {
 
 /// System accounts and addresses like no-reply@ never get a signature.
 pub fn for_people(u: &UserRecord) -> bool {
-    let local = u.address.split('@').next().unwrap_or("");
-    !u.system && !delivery::NOTIFY_SENDERS.contains(&local)
+    let address = u.address.to_ascii_lowercase();
+    let compact = |s: &str| s.chars().filter(|c| !matches!(c, '-' | '_' | '.')).collect::<String>();
+    let local = compact(base_local(address.split('@').next().unwrap_or("")));
+    !u.system && !delivery::NOTIFY_SENDERS.iter().any(|s| compact(s) == local)
 }
 
 fn normalized(text: &str) -> String {
@@ -172,9 +262,7 @@ pub async fn for_user(app: &App, user: &UserRecord) -> Option<Rendered> {
     }
     let domain = util::domain_of(&user.address);
     let sig = load(app, domain).await;
-    if !sig.enabled || sig.html.trim().is_empty() {
-        return None;
-    }
+    decide(&sig, user).ok()?;
     let url = banner_url(&app.settings(), domain, &sig);
     Some(render(&sig, domain, user, url.as_deref()))
 }
@@ -250,6 +338,69 @@ mod tests {
         u.address = "team@velane.net".into();
         u.system = true;
         assert!(!for_people(&u));
+    }
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn matches_exclusions() {
+        let p = list(&["no-reply@", "*-bot@", "news@velane.net", "ops-*@*.velane.net"]);
+        assert!(excluded(&p, "no-reply@velane.net"));
+        assert!(excluded(&p, "No-Reply@Velane.NET"));
+        assert!(excluded(&p, "no-reply+reset@velane.net"));
+        assert!(excluded(&p, "deploy-bot@velane.net"));
+        assert!(excluded(&p, "news@velane.net"));
+        assert!(excluded(&p, "ops-alerts@eu.velane.net"));
+        assert!(!excluded(&p, "news@other.net"));
+        assert!(!excluded(&p, "bot@velane.net"));
+        assert!(!excluded(&p, "no-replyx@velane.net"));
+        assert!(!excluded(&p, "luis@velane.net"));
+        assert!(!excluded(&[], "no-reply@velane.net"));
+        assert!(glob("*", ""));
+        assert!(glob("a*b*c", "axxbyyc"));
+        assert!(!glob("a*b", "axxbc"));
+    }
+
+    #[test]
+    fn cleans_exclusions() {
+        let c = clean_exclude("velane.net", &list(&[" No-Reply@ ", "no-reply", "", "NEWS@velane.net", "*-bot@*"])).unwrap();
+        assert_eq!(c, list(&["no-reply@", "news@velane.net", "*-bot@*"]));
+        assert!(clean_exclude("velane.net", &list(&["news@other.net"])).is_err());
+        assert!(clean_exclude("velane.net", &list(&["@velane.net"])).is_err());
+        assert!(clean_exclude("velane.net", &list(&["a@b@velane.net"])).is_err());
+        assert!(clean_exclude("velane.net", &list(&["Luis <luis@velane.net>"])).is_err());
+        let many: Vec<String> = (0..=MAX_EXCLUDE).map(|i| format!("u{i}@")).collect();
+        assert!(clean_exclude("velane.net", &many).is_err());
+    }
+
+    #[test]
+    fn decides_who_gets_it() {
+        let mut sig = DomainSignature { enabled: true, ..Default::default() };
+        let mut u = user();
+        assert_eq!(decide(&sig, &u), Ok(()));
+        sig.exclude = list(&["luis@velane.net"]);
+        assert_eq!(decide(&sig, &u), Err(Skip::Excluded));
+        sig.exclude.clear();
+        for a in ["no-reply@velane.net", "noreply@velane.net", "no_reply@velane.net", "No.Reply+x@velane.net", "notifications@velane.net"] {
+            u.address = a.into();
+            assert_eq!(decide(&sig, &u), Err(Skip::System), "{a}");
+        }
+        u.address = "support@velane.net".into();
+        assert_eq!(decide(&sig, &u), Ok(()));
+        sig.exclude = list(&["support@"]);
+        assert_eq!(decide(&sig, &u), Err(Skip::Excluded));
+        sig.enabled = false;
+        assert_eq!(decide(&sig, &u), Err(Skip::Off));
+        sig = DomainSignature { enabled: true, html: "  ".into(), ..Default::default() };
+        assert_eq!(decide(&sig, &user()), Err(Skip::Off));
+    }
+
+    #[test]
+    fn old_config_reads_without_exclusions() {
+        let s: DomainSignature = serde_json::from_str(r#"{"enabled":true,"html":"x","banner_width":300,"banner_version":0}"#).unwrap();
+        assert!(s.exclude.is_empty());
     }
 
     #[test]

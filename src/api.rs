@@ -1407,6 +1407,7 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 enabled: bool,
                 html: String,
                 banner_width: Option<u32>,
+                exclude: Option<Vec<String>>,
             }
             let domain = local_domain(app, domain)?;
             let b: Body = parse(cx.body)?;
@@ -1415,6 +1416,9 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             sig.html = sanitize_signature(&b.html);
             if let Some(w) = b.banner_width {
                 sig.banner_width = w.clamp(50, 1200);
+            }
+            if let Some(x) = b.exclude {
+                sig.exclude = crate::signature::clean_exclude(&domain, &x).map_err(bad)?;
             }
             crate::signature::save(app, &domain, &sig).await?;
             ok(signature_json(&app.settings(), &domain, &sig))
@@ -1455,6 +1459,7 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
                 html: Option<String>,
                 address: Option<String>,
                 banner_width: Option<u32>,
+                exclude: Option<Vec<String>>,
             }
             let domain = local_domain(app, domain)?;
             let b: Body = parse(cx.body)?;
@@ -1464,6 +1469,9 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             }
             if let Some(w) = b.banner_width {
                 sig.banner_width = w.clamp(50, 1200);
+            }
+            if let Some(x) = b.exclude {
+                sig.exclude = crate::signature::clean_exclude(&domain, &x).map_err(bad)?;
             }
             let address = b.address.map(|a| a.trim().to_ascii_lowercase()).unwrap_or_default();
             let user = match app.store.get_user(&address).await? {
@@ -1478,7 +1486,14 @@ async fn admin(cx: &Cx<'_>, c: &Caller, method: &str, segs: &[&str]) -> R {
             // Same origin as the panel, so the preview shows the banner before DNS and proxy are in place.
             let banner = (sig.banner_version != 0).then(|| format!("/signature/{domain}/banner?v={}", sig.banner_version));
             let r = crate::signature::render(&sig, &domain, &user, banner.as_deref());
-            ok(json!({ "html": r.html, "text": r.text, "applies": crate::signature::for_people(&user), "address": user.address }))
+            let skip = if !crate::signature::for_people(&user) {
+                Some("system")
+            } else if crate::signature::excluded(&sig.exclude, &user.address) {
+                Some("excluded")
+            } else {
+                None
+            };
+            ok(json!({ "html": r.html, "text": r.text, "applies": skip.is_none(), "skip": skip, "address": user.address }))
         }
         ("GET", ["queue"]) => ok(json!(app.queue.list().await?)),
         ("POST", ["queue", id, "retry"]) => {
@@ -1531,7 +1546,7 @@ fn local_domain(app: &App, domain: &str) -> Result<String, E> {
 
 fn signature_json(s: &Settings, domain: &str, sig: &crate::signature::DomainSignature) -> Value {
     json!({
-        "domain": domain, "enabled": sig.enabled, "html": sig.html, "banner_width": sig.banner_width,
+        "domain": domain, "enabled": sig.enabled, "html": sig.html, "banner_width": sig.banner_width, "exclude": sig.exclude,
         "banner": (sig.banner_version != 0).then(|| format!("/signature/{domain}/banner?v={}", sig.banner_version)),
         "banner_url": crate::signature::banner_url(s, domain, sig),
     })
