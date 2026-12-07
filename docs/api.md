@@ -102,9 +102,9 @@ Admins only.
 | GET | `/api/admin/dns?domain=example.com` | expected DNS records and what DNS returns right now |
 | GET | `/api/admin/audit/send-as?limit=200` | messages admins sent as another account, newest first: `time`, `admin`, `account`, `subject`, `message_id`, `recipients` |
 | GET | `/api/admin/signatures` | the signature of every domain, plus `default_html` |
-| PUT | `/api/admin/signatures/{domain}` | `{"enabled", "html", "banner_width"}` |
+| PUT | `/api/admin/signatures/{domain}` | `{"enabled", "html", "banner_width", "exclude"}`; `exclude` is a list of addresses or patterns (`no-reply@`, `*-bot@`) that never get the signature |
 | PUT, DELETE | `/api/admin/signatures/{domain}/banner` | upload `{"content_type", "data"}` (PNG, JPEG or GIF, base64, up to 512 KB) or remove it; served without login at `/signature/{domain}/banner` |
-| POST | `/api/admin/signatures/{domain}/preview` | `{"html", "address", "banner_width"}`, all optional; returns the rendered `html` and `text` |
+| POST | `/api/admin/signatures/{domain}/preview` | `{"html", "address", "banner_width", "exclude"}`, all optional; returns the rendered `html` and `text`, and `skip` (`"system"`, `"excluded"` or null) for that address |
 | POST | `/api/admin/webhooks/test` | `{"id"}`, sends a `test` event |
 
 The relay password comes back as `********`. Sending that value back in `PUT /api/admin/settings` keeps the stored one.

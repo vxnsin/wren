@@ -1751,6 +1751,9 @@ async function adminSignature() {
   const code = h('textarea', { class: 'mono sig-code', rows: 16, spellcheck: 'false' });
   code.value = cur.html;
   const width = h('input', { type: 'number', min: 50, max: 1200, value: cur.banner_width, style: 'width:110px' });
+  const exclude = h('textarea', { class: 'mono', rows: 4, spellcheck: 'false', placeholder: 'no-reply@\n*-bot@\nnews@' + cur.domain });
+  exclude.value = (cur.exclude || []).join('\n');
+  const excludeList = () => exclude.value.split(/[\s,;]+/).filter(Boolean);
   const people = users.filter((u) => u.address.endsWith('@' + cur.domain));
   const who = h('select', {}, people.length ? people.map((u) => h('option', { value: u.address, selected: u.address === me.user.address },
     (u.name ? u.name + ' · ' : '') + u.address + (u.system ? ' (system)' : ''))) : h('option', { value: '' }, 'Example person'));
@@ -1760,20 +1763,22 @@ async function adminSignature() {
   const previewNote = h('p', { class: 'muted', style: 'margin:8px 0 0' });
   const preview = debounce(async () => {
     try {
-      const r = await api('POST', base + '/preview', { html: code.value, address: who.value || undefined, banner_width: +width.value || undefined });
+      const r = await api('POST', base + '/preview', { html: code.value, address: who.value || undefined, banner_width: +width.value || undefined, exclude: excludeList() });
       frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:18px;font:14px/1.5 Arial,Helvetica,sans-serif;color:#1c1c1c;background:#fff}</style></head><body>' +
         '<p>Hi Anna,</p><p>thanks for the quick answer, see you on the server.</p>' + r.html + '</body></html>';
       textOut.textContent = r.text;
-      previewNote.textContent = r.applies ? '' : r.address + ' is a system account, its mail goes out without the signature.';
+      previewNote.textContent = r.skip === 'excluded' ? r.address + ' is on the exclusion list, its mail goes out without the signature.'
+        : r.skip ? r.address + ' is a system account, its mail goes out without the signature.' : '';
     } catch (e) { textOut.textContent = e.message; }
   }, 250);
   code.addEventListener('input', preview);
   width.addEventListener('input', preview);
+  exclude.addEventListener('input', preview);
   who.addEventListener('change', preview);
   const insert = (p) => { const s = code.selectionStart, e = code.selectionEnd; code.setRangeText(p, s, e, 'end'); code.focus(); preview(); };
   const save = h('button', { class: 'btn primary' }, 'Save');
   save.addEventListener('click', busy(save, async () => {
-    await api('PUT', base, { enabled: enabled.checked, html: code.value, banner_width: +width.value || undefined });
+    await api('PUT', base, { enabled: enabled.checked, html: code.value, banner_width: +width.value || undefined, exclude: excludeList() });
     toast(enabled.checked ? 'Saved, new mail from ' + cur.domain + ' gets this signature' : 'Saved, the signature is off');
     adminSignature();
   }));
@@ -1799,7 +1804,9 @@ async function adminSignature() {
     h('div', { class: 'section' },
       h('div', { class: 'row', style: 'margin-bottom:12px' }, h('label', { class: 'field', style: 'margin:0' }, h('span', {}, 'Domain'), domainSel),
         h('label', { class: 'check', style: 'align-self:end;margin:0 0 10px 14px' }, enabled, 'Add to outgoing mail')),
-      h('div', { class: 'note' }, h('div', { class: 'grow' }, 'Added to new mail and replies that accounts of this domain write in the webmail or send over SMTP (ports 587 and 465). Left out for system accounts (mark them under Accounts; no-reply@, notifications@ and similar count automatically), automatic replies, list and bulk mail, and replies that already contain it. Signed or encrypted mail stays untouched. The plain text version is made from the HTML.'))),
+      h('label', { class: 'field' }, h('span', {}, 'Never add it for'), exclude,
+        h('small', {}, 'One per line: a full address (news@' + cur.domain + '), a local part for any address of this domain (no-reply@) or a pattern with * (*-bot@). A +tag does not matter, no-reply@ also covers no-reply+reset@. Saved with the signature.')),
+      h('div', { class: 'note' }, h('div', { class: 'grow' }, 'Added to new mail and replies that accounts of this domain write in the webmail or send over SMTP (ports 587 and 465). Left out for the addresses listed above, for system accounts (mark them under Accounts; no-reply@, noreply@, notifications@ and similar count automatically, also with _ or . instead of -), automatic replies, list and bulk mail, and replies that already contain it. The From address decides, not the login. Signed or encrypted mail stays untouched. The plain text version is made from the HTML.'))),
     h('div', { class: 'section' }, h('h3', {}, 'Banner'),
       h('p', {}, 'PNG, JPEG or GIF up to 512 KB. Upload it twice as wide as it is shown so it stays sharp on phones. Recipients load it from your own server' +
         (cur.banner_url ? ':' : ', at the public address under Domains & DNS (or https://host name).'), cur.banner_url ? [' ', h('code', { class: 'mono' }, cur.banner_url)] : null),
