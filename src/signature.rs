@@ -52,8 +52,9 @@ pub fn clean_exclude(domain: &str, input: &[String]) -> Result<Vec<String>, Stri
             continue;
         }
         let (local, dom) = p.split_once('@').unwrap_or((p.as_str(), ""));
-        let odd = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';' | '"');
-        if local.is_empty() || dom.contains('@') || p.chars().any(odd) {
+        let local_ok = local.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '*'));
+        let dom_ok = dom.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*'));
+        if local.is_empty() || !local_ok || !dom_ok {
             return Err(format!("\"{}\" is not an address or a pattern like no-reply@ or *-bot@", raw.trim()));
         }
         if !dom.is_empty() && !dom.contains('*') && dom != domain {
@@ -103,7 +104,7 @@ pub fn excluded(patterns: &[String], address: &str) -> bool {
     let (local, domain) = address.rsplit_once('@').unwrap_or((address.as_str(), ""));
     patterns.iter().any(|p| {
         let (pl, pd) = p.split_once('@').unwrap_or((p.as_str(), ""));
-        (pd.is_empty() || glob(pd, domain)) && (glob(pl, local) || glob(pl, base_local(local)))
+        (pd.is_empty() || glob(pd, domain)) && glob(pl, if pl.contains('+') { local } else { base_local(local) })
     })
 }
 
@@ -357,6 +358,8 @@ mod tests {
         assert!(!excluded(&p, "bot@velane.net"));
         assert!(!excluded(&p, "no-replyx@velane.net"));
         assert!(!excluded(&p, "luis@velane.net"));
+        assert!(!excluded(&p, "support+deploy-bot@velane.net"));
+        assert!(excluded(&list(&["support+deploy@"]), "support+deploy@velane.net"));
         assert!(!excluded(&[], "no-reply@velane.net"));
         assert!(glob("*", ""));
         assert!(glob("a*b*c", "axxbyyc"));
@@ -371,6 +374,8 @@ mod tests {
         assert!(clean_exclude("velane.net", &list(&["@velane.net"])).is_err());
         assert!(clean_exclude("velane.net", &list(&["a@b@velane.net"])).is_err());
         assert!(clean_exclude("velane.net", &list(&["Luis <luis@velane.net>"])).is_err());
+        assert!(clean_exclude("velane.net", &list(&["mailto:support@velane.net"])).is_err());
+        assert!(clean_exclude("velane.net", &list(&["news/@velane.net"])).is_err());
         let many: Vec<String> = (0..=MAX_EXCLUDE).map(|i| format!("u{i}@")).collect();
         assert!(clean_exclude("velane.net", &many).is_err());
     }
