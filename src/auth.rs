@@ -10,9 +10,7 @@ fn random_bytes(n: usize) -> Vec<u8> {
 }
 
 pub fn hash(password: &str) -> Res<String> {
-    let hash = Argon2::default()
-        .hash_password_with_salt(password.as_bytes(), &random_bytes(16))
-        .map_err(|e| e.to_string())?;
+    let hash = Argon2::default().hash_password_with_salt(password.as_bytes(), &random_bytes(16)).map_err(|e| e.to_string())?;
     Ok(hash.to_string())
 }
 
