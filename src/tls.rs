@@ -9,13 +9,19 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, S
 
 use crate::Res;
 
+// rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange); we stay on ring for now.
+#[allow(deprecated)]
+fn ring() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(ring())
 }
 
 /// Libraries that build their own rustls config need a process default.
 pub fn install_default_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = ring().install_default();
 }
 
 pub fn server_config(cert: &Path, key: &Path) -> Res<Arc<ServerConfig>> {
