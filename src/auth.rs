@@ -1,4 +1,4 @@
-us    let hash = Argon2::default().hash_password_with_salt(password.as_bytes(), &random_bytes(16)) argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::Res;
@@ -10,8 +10,9 @@ fn random_bytes(n: usize) -> Vec<u8> {
 }
 
 pub fn hash(password: &str) -> Res<String> {
-    let salt = SaltString::encode_b64(&random_bytes(16)).map_err(|e| e.to_string())?;
-    let hash = Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
+    let hash = Argon2::default()
+        .hash_password_with_salt(password.as_bytes(), &random_bytes(16))
+        .map_err(|e| e.to_string())?;
     Ok(hash.to_string())
 }
 
