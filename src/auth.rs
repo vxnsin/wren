@@ -1,5 +1,4 @@
-use argon2::password_hash::SaltString;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+us    let hash = Argon2::default().hash_password_with_salt(password.as_bytes(), &random_bytes(16)) argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::Res;
